@@ -4,7 +4,7 @@
 
 In **Settings → Smart charging**, turn on the features you want. All three start off. Save a Home spot and allow Kilowatch to change charging settings first.
 
-- **Ready just in time** delays charging only at Home. Choose a ready margin of 5–60 minutes in five-minute steps. The default is 30 minutes. This is the total time the battery should spend at target before departure. Actual times vary with charging speed, the car’s ten-minute slots and any earlier off-peak cutoff.
+- **Ready just in time** delays charging only at Home. Choose a ready margin of 5–60 minutes in five-minute steps. The default is 30 minutes. This is the total time the battery should spend at target before departure. Actual times vary with charging speed, the car’s ten-minute slots and, in Learn mode, any earlier off-peak cutoff.
 - **Just enough for tomorrow** uses the usual energy for the departure weekday plus a buffer of 10–90 percentage points. The target rounds up to a five-point step, with a 50% minimum and your AC limit as the ceiling. A full charge takes priority.
 - **Warm the car before I leave** uses a free departure slot on cold nights at learned places. With Departure Schedule at Home, the car keeps control of both slots and climate.
 - **Tonight’s plan** opens from Charging or Settings. While unplugged, you can preview a Home charge without changing the car.
@@ -12,6 +12,10 @@ In **Settings → Smart charging**, turn on the features you want. All three sta
 ## Choosing the departure
 
 **Learn** is the default. It uses your history of plug-ins and departures. **Departure Schedule** uses the earliest enabled departure in either of the car’s two slots at Home, even if you leave in less than an hour. It needs a speed you enter or one measured Home AC session of at least one hour and 3 kWh. If the speed or schedule is unavailable, Kilowatch waits for data. Other places keep their learned behavior.
+
+With **Departure Schedule**, turning on Ready just in time while connected at Home requests a fresh plan. Kilowatch also plans each time you plug in at Home. It temporarily replaces the vehicle’s off-peak window, so charging may happen outside your usual discounted hours.
+
+If the vehicle’s hours change after Kilowatch sets them, **Using vehicle hours** appears in orange. Open **Tonight’s plan** to keep those hours or **Reapply Smart Charging**. Reapplying saves the newly selected vehicle hours for restoration when you unplug. Neither choice disables planning for future Home plug-ins.
 
 Below the minimum, the car charges according to its own settings. **Continue Charge** lets it carry on. **Stop and Wait** asks the car to switch to the later off-peak window once the minimum is reached. Kilowatch needs to be awake to make that change. Once the car accepts the new hours, it can restart on its own.
 

@@ -85,6 +85,28 @@ final class SmartCharge {
 
     static boolean scheduled(Context c) { return on(c) && prefs(c).getBoolean("smartScheduled", false); }
 
+    // Explicit requests run on the monitor's next sample, never from a stale UI snapshot.
+    private static volatile boolean reapply;
+
+    static void setReady(Context c, boolean enabled) {
+        SharedPreferences p = prefs(c);
+        SharedPreferences.Editor e = p.edit().putBoolean("smartOn", enabled);
+        if (enabled && p.getBoolean("smartScheduled", false)) e.remove("smartInputs");
+        e.apply();
+        reapply = enabled && p.contains("smartHands") && scheduled(c);
+    }
+
+    static boolean vehicleHours(Context c, Snapshot s) {
+        SharedPreferences p = prefs(c);
+        return scheduled(c) && p.contains("smartHands") && s != null && s.plugged && !s.fast
+            && holdsAt(c, Monitor.place) && Monitor.place.equals(p.getString("smartPlace", ""))
+            && !p.contains("smartSkip") && !p.contains("smartBack") && !offPending(c);
+    }
+
+    static void reapply(Context c) {
+        if (prefs(c).contains("smartHands")) reapply = true;
+    }
+
     static final int HOLD = -2;
     static boolean stopWait(Context c) { return prefs(c).getInt("smartStopWait", 0) == 1; }
 
@@ -184,6 +206,7 @@ final class SmartCharge {
             unplugged = !s.plugged;
             pluggedIn = s.plugged;
             if (unplugged) {
+                reapply = false;
                 missedCheck(c, p, s);
                 restoreTried = 0;
                 p.edit().remove("smartSkip").remove("smartBelow").remove("smartInputs").remove("smartReplan").apply();
@@ -214,6 +237,21 @@ final class SmartCharge {
 
         // Skip, disabling changes and a pending restoration still take priority.
         if (checking) return;
+        if (reapply && !busy && !Monitor.sendingPlace) {
+            reapply = false;
+            if (vehicleHours(c, s) && CarWriter.allowed(c) && !CarWriter.stopped(c)
+                    && CarWriter.doing == 0 && paused(c, where) == null) {
+                ChargePlan current = ChargePlan.fromCar(s);
+                if (!current.hasOffPeak() || current.offPeakMode < 0 || current.offPeakMode > 3
+                        || !current.hasDepartures() || s.targetAc <= 0 || Float.isNaN(rate(c, where))) return;
+                // Relinquish the old backup without sending it. The next write
+                // snapshots the hours the owner just selected in the vehicle.
+                clear(p, SCHED);
+                p.edit().putString("smartInputs", scheduleInputs(c, current)).apply();
+                plan(c, s, where, SCHED | LIMIT);
+                return;
+            }
+        }
         if (p.contains("smartHands") || CarWriter.stopped(c)) return;
         if (!busy && (pend & SCHED) != 0 && s.plugged && live(c, s).configuredChanged) return;
 
@@ -284,6 +322,15 @@ final class SmartCharge {
                     // A later departure shouldn't interrupt a charge already underway.
                     p.edit().putString("smartInputs", inputs).apply();
                     return;
+                }
+                if (scheduledHome && next > 0 && pend == SCHED && active != null
+                        && !Float.isNaN(rate(c, where))) {
+                    ChargePlan original = parsePrev(p.getString("smartPrev", ""));
+                    if (original != null) {
+                        p.edit().putString("smartInputs", inputs).apply();
+                        calculate(c, s, where, SCHED | LIMIT, null, original);
+                        return;
+                    }
                 }
                 if (pend != 0) {
                     // Restore even a Learn warm-up slot before using the car's departures.
@@ -610,7 +657,7 @@ final class SmartCharge {
             else {
                 int[] owner = null;
                 boolean ownerOnly = false;
-                if (ChargePlan.modeOn(hours.offPeakMode)) {
+                if (!schedule && ChargePlan.modeOn(hours.offPeakMode)) {
                     owner = day >= 5 ? hours.weekend : hours.weekday;
                     ownerOnly = hours.offPeakMode == ChargePlan.MODE_ONLY;
                 }
@@ -676,7 +723,7 @@ final class SmartCharge {
         final com.nemesis.kilowatch.core.Tonight pic = com.nemesis.kilowatch.core.Tonight.build(where, s.time, s.soc, s.targetAc,
             lowered > 0 ? lowered : s.targetAc, capKwh, kw, dep, ownerWin, (parts & SCHED) != 0 ? plan : active, tz);
         if (preview != null && on(c) && stopWait(c) && paused == null && dep > 0)
-            pic.projectStop(floor(c), capKwh, buffer(c), ownerWin, hours.offPeakMode == ChargePlan.MODE_ONLY, tz);
+            pic.projectStop(floor(c), capKwh, buffer(c), schedule ? null : ownerWin, !schedule && hours.offPeakMode == ChargePlan.MODE_ONLY, tz);
         if (crossing && plan != null) pic.minimum = floor(c);
         if (slot >= 0) { pic.warm = true; pic.defrost = want.deps[slot].defrost; pic.warmTemp = want.deps[slot].temp; }
         else if ((parts & DEP) == 0 && old != null && old.warm) { pic.warm = true; pic.defrost = old.defrost; pic.warmTemp = old.warmTemp; }

@@ -2806,6 +2806,44 @@ final class DashView extends View {
         text(warning,340,638,25,AMBER,regular,Paint.Align.LEFT);
     }
 
+    private void vehicleHoursSheet(Snapshot s) {
+        final Context ctx = getContext();
+        SmartCharge.Forecast proposal = forecast(s);
+        Tonight t = proposal.picture;
+        ChargePlan car = ChargePlan.fromCar(s);
+        String current = ChargePlan.modeName(car.offPeakMode);
+        if (ChargePlan.modeOn(car.offPeakMode) && car.weekday != null) {
+            java.util.Calendar day = java.util.Calendar.getInstance();
+            day.setTimeInMillis(proposal.departure > 0 ? proposal.departure : s.time);
+            int[] w = Habits.day(day) >= 5 && !PlanStatus.empty(car.weekend) ? car.weekend : car.weekday;
+            current = Changes.window(w);
+        }
+        String next = t != null && t.holdUntil > 0 ? "Hold until " + Format.clock(t.holdUntil)
+            : t != null && t.jit ? "Starts at " + Format.clock(t.start) : proposal.reason;
+        boolean canApply = !s.asleep && !CarWriter.stopped(ctx) && CarWriter.doing == 0
+            && (t != null && (t.jit || t.holdUntil > 0) || proposal.departure == DepartureSchedule.NONE
+                && SmartCharge.fallback(ctx) != SmartCharge.HOLD && !Float.isNaN(SmartCharge.rate(ctx, SmartCharge.home(ctx))));
+        if (CarWriter.stopped(ctx)) next = "Charging stopped manually";
+        smartMark(374,110,64,true);
+        text("Tonight’s plan at Home",432,105,36,TEXT,medium,Paint.Align.LEFT);
+        text(proposal.departure > 0 ? "Departure at " + Format.clock(proposal.departure) : "Departure Schedule",
+            432,145,26,DIM,regular,Paint.Align.LEFT);
+        text("Using vehicle hours",1570,117,27,0xFFFF9138,medium,Paint.Align.RIGHT);
+        text("Off-peak hours changed after Kilowatch set the schedule.",350,218,31,TEXT,regular,Paint.Align.LEFT);
+        for (int i=0; i<2; i++) {
+            int top=256+112*i;
+            r.set(350,top,1570,top+98); wash(r,14);
+            text(i==0?"Vehicle schedule":"Smart Charging",384,top+60,30,i==0?TEXT:CYAN,medium,Paint.Align.LEFT);
+            text(fitW(i==0?current:next,585,28),760,top+60,28,TEXT,regular,Paint.Align.LEFT);
+            text(i==0?"In use":canApply?"Proposed":"Unavailable",1532,top+60,26,i==0?0xFFFF9138:DIM,regular,Paint.Align.RIGHT);
+        }
+        text("Your hours return when you unplug. Smart Charging runs at every Home plug-in.",350,532,27,DIM,regular,Paint.Align.LEFT);
+        button("Reapply Smart Charging",350,598,840,662,false,canApply,new Runnable() { public void run() {
+            forecast = null;
+            SmartCharge.reapply(ctx);
+        } });
+    }
+
     private void tonightSheet(Snapshot snap) {
         SmartCharge.Forecast estimate = previewing(snap) ? forecast(snap) : null;
         Tonight saved = SmartCharge.tonight(getContext());
@@ -2818,6 +2856,7 @@ final class DashView extends View {
         p.setColor(0xFF0F171F); c.drawRoundRect(r, 18, 18, p);
         card(300, 40, 1620, 680);
         button("Done", 1410, 598, 1580, 662, true, true, new Runnable() { public void run() { tonightOpen = false; } });
+        if (SmartCharge.vehicleHours(getContext(), snap)) { vehicleHoursSheet(snap); return; }
         boolean unplugged = estimate != null && snap != null && !snap.plugged;
         PlanStatus check = SmartCharge.live(getContext(), snap);
         if (estimate == null && t != null && snap != null && snap.plugged && check.useCarSchedule()) {
@@ -4229,9 +4268,16 @@ final class DashView extends View {
             if (pic != null && pic.holdUntil > 0) line = "Hold and Wait · Next check " + Format.day(pic.holdUntil) + " at " + Format.clock(pic.holdUntil);
             else if (pic != null && pic.jit) line = "Starts " + Format.clock(pic.start) + " · Departure at " + Format.clock(pic.departure);
             if (line == null || line.isEmpty()) line = pic != null ? "Charge to " + pic.target + "%" : "No active plan";
-            opens("Tonight’s plan", (estimate != null && !s.plugged ? "Home preview · " : "") + line, openTonight());
+            if (scheduled && pic != null && pic.jit && estimate == null) line = "Smart Charging active · " + line;
+            if (SmartCharge.vehicleHours(ctx, s))
+                item("Tonight’s plan", "Using vehicle hours · Tap to review Smart Charging", 0xFFFF9138, true, true, openTonight());
+            else opens("Tonight’s plan", (estimate != null && !s.plugged ? "Home preview · " : "") + line, openTonight());
         }
-        check("Ready just in time", scheduled ? "At Home, use the car’s next departure" : "Learn when you usually leave Home", on, flip("smartOn", false));
+        check("Ready just in time", scheduled ? "At Home, temporarily replace off-peak hours to match your departure" : "Learn when you usually leave Home",
+            on, new Runnable() { public void run() {
+                SmartCharge.setReady(ctx, !SmartCharge.on(ctx));
+                forecast = null; learned = null;
+            } });
         if (on) {
             smartStep("Ready margin", "readyMargin", SmartCharge.buffer(ctx), 5, 60, " min");
             smartStep("Don’t hold back below", "smartFloor", SmartCharge.floor(ctx), SmartCharge.FLOOR_MIN, SmartCharge.FLOOR_MAX, "%");

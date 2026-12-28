@@ -951,6 +951,33 @@ public class SmartSim {
         SmartCharge.step(c,snap(morning+H,49,false));
         settle();
         check(Arrays.equals(econ(),manual), "original 03:00–09:00 returns on unplug");
+        // Enable while connected with restrictive hours, then hand off and reclaim.
+        long evening = morning + 10*H;
+        SmartCharge.setReady(c,false);
+        SmartCharge.step(c,snap(evening,49,true));
+        settle();
+        int[] restrictive = {6,0,7,0,0,0,0,0,3,0,0,0};
+        HevSource.g.put("getLastEconomicChargeTime", restrictive.clone());
+        SmartCharge.setReady(c,true);
+        SmartCharge.step(c,snap(evening+5000,49,true)); settle();
+        check(SmartCharge.active!=null && econ()[0]==3, "activation replaces restrictive hours at Home");
+        HevSource.g.put("getLastEconomicChargeTime",manual.clone());
+        SmartCharge.step(c,snap(evening+20000,49,true));
+        Snapshot handed = snap(evening+35000,49,true);
+        SmartCharge.step(c,handed);
+        before=HevSource.sent.size();
+        check(SmartCharge.vehicleHours(c,handed) && SmartCharge.forecast(c,handed).picture.jit,
+            "external edit offers a new Home plan");
+        SmartCharge.step(c,snap(evening+45000,49,true)); settle();
+        check(HevSource.sent.size()==before,"vehicle hours left alone until requested");
+        SmartCharge.reapply(c);
+        SmartCharge.step(c,snap(evening+50000,49,true)); settle();
+        check(SmartCharge.active!=null && HevSource.sent.size()==before+1 && !sp.contains("smartHands"),
+            "reapply submits once without restoring old hours first");
+        SmartCharge.step(c,snap(evening+H,49,false)); settle();
+        check(Arrays.equals(econ(),manual),"reapply restores latest vehicle hours on unplug");
+        SmartCharge.step(c,snap(evening+2*H,49,true)); settle();
+        check(SmartCharge.active!=null && econ()[0]==3 && econ()[1]==1,"next Home plug-in schedules automatically");
         Monitor.sessions = previous;
     }
 
