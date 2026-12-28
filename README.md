@@ -12,7 +12,7 @@
 
 **Charging**
 - Live power, time left, charge limit and range, for AC, DC and V2L
-- Shows your own car: Ioniq 5, Ioniq 6 or EV6
+- Shows your own car: Ioniq 5, Ioniq 6 or EV6, in its own color
 - Stop a charge and start it again with one button (DC: stop only, above 50%)
 - Open and close the charge port in Park
 - Pop-up when a charge ends, and an optional reminder to plug in
@@ -28,13 +28,12 @@
 
 **Energy**
 - Live power to the drivetrain, climate, electronics and battery care
-- How much range climate is costing you
 - Drive log: each drive's energy, cost and efficiency against your usual, with green for better and amber or red for worse
 - Energy recovered by slowing down, for each drive and live
 - Driving style: whether your speed, starts and braking helped or hurt a drive's efficiency
 - Regular trips: what each usually takes, and whether you have enough to get there and back
 
-![Energy page: live power to each part of the car, this drive so far, and the last 10 minutes](docs/mockups/energy.png)
+![Energy page: live power to each part of the car, this drive's efficiency, and the last 10 minutes](docs/mockups/energy.png)
 
 **Preconditioning**
 - Warm the battery for a fast charge with one tap, no route needed

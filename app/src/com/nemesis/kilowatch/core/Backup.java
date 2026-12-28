@@ -32,7 +32,7 @@ public final class Backup {
     private static final int MOST = 40 << 20, FILES = 200;   // unpacked; a real one is a few MB
 
     private static final Set<String> KEEP = new HashSet<String>(java.util.Arrays.asList(
-        "homeRate", "publicRate", "packOwn", "careHigh", "driveLog", "chargeEndPopup", "plugReminder", "plugBelow", "openOnPlug", "hwDraw", "ccncLook",
+        "homeRate", "publicRate", "packOwn", "careHigh", "driveLog", "chargeEndPopup", "plugReminder", "plugBelow", "openOnPlug", "headHold", "wheelHold", "hwDraw", "ccncLook", "carColor", "energyView",
         "smartOn", "smartEnough", "smartWarm", "smartFloor", "smartExtra", "dayBuffer", "readyMargin", "smartScheduled", "smartFallback", "smartStopWait", "smartWarmBelow", "smartWarmTemp", "smartKw", "smartBuffer",
         "mqttHost", "mqttPort", "mqttUser", "mqttTopic", "mqttEvery", "racerBest"));
 

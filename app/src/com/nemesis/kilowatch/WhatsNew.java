@@ -11,13 +11,15 @@ import android.content.SharedPreferences;
 final class WhatsNew {
     private WhatsNew() { }
 
-    static final String ID = "0.2.1";
+    static final String ID = "0.2.2";
     static final String[] LINES = {
-        "Efficiency now counts all the energy that left the battery.",
-        "So it reads about 10% lower, and drives cost a little more.",
-        "Older drives are corrected too, by estimate.",
-        "Fixed: climate could claim hundreds of miles of lost range.",
-        "Fixed: cars without an outside temperature showed -40\u00b0.",
+        "The Energy page has a new layout, and moves smoothly.",
+        "Tap its chart for this drive, or for mi/kWh along the way.",
+        "Its range turns amber if you're using more than the car expects.",
+        "Your car in its own color: Settings > Changing settings.",
+        "A star key can open the Energy page, and a long press can do more.",
+        "Fixed: star keys were reset by a restart or a long press.",
+        "If yours were reset, set them again: Settings > Keys and pop-ups.",
     };
 
     /** true once after an update that brought new LINES */

@@ -227,9 +227,26 @@ public final class Preview {
             Monitor.latest.batteryWh = i * 34 / 1000 * 1000;   // the car's own total, in whole kWh
             Monitor.drives.update(Monitor.latest, i < 5 ? "Home" : "", 0.142f);
             Monitor.power.add(Monitor.latest);
+            Monitor.ride.update(Monitor.latest, 48.8f);
         }
         shot(v, out, "16-energy"); themed(v, out, "energy"); cars(v, out, "energy"); v.height = 637; shot(v, out, "tb-energy"); v.height = 720;
         { boolean hw0 = android.graphics.Canvas.hardware; android.graphics.Canvas.hardware = true; shot(v, out, "16-energy-hw"); android.graphics.Canvas.hardware = hw0; }
+        {   // a tap on the chart: this drive, then its efficiency, and back; and the range when it won't be reached
+            com.nemesis.kilowatch.core.Ride plain = Monitor.ride; Monitor.ride = new com.nemesis.kilowatch.core.Ride();
+            double wh = 0, gone = 0;   // town, a hill down, the highway, town again: 13 mi in 32 minutes
+            for (int i = 0; i <= 384; i++) {
+                double q = i / 384.0, kmh = q < 0.25 ? 28 : q < 0.32 ? 45 : q < 0.7 ? 62 : 24, kw = 1.9 + (q < 0.25 ? 6 : q < 0.32 ? -9 : q < 0.7 ? 10 + 5 * Math.sin(q * 60) : 2.6) + (kmh < 40 ? 4 * Math.sin(i * 0.23) : 0) + (i < 40 ? 2.5 : 0);
+                Snapshot one = energy(18, 62, 0, 125, now - (384 - i) * 5000L);
+                one.odoKm = (float) (Math.floor((12000 + gone) * 10) / 10); one.driveWh = new float[] { (float) wh * 0.75f, (float) (wh * 0.05 + i), i * 0.4f, 0, (float) wh * 0.1f };
+                Monitor.ride.update(one, 48.8f); gone += kmh / 720; wh += kw / 0.72;
+            }
+            tap(v, 1500, 640); say("a tap on the chart goes on to the drive", DashView.energyView == 1); shot(v, out, "16j-energy-this-drive"); themed(v, out, "energy-drive");
+            tap(v, 400, 640); shot(v, out, "16k-energy-efficiency"); themed(v, out, "energy-efficiency");
+            { Snapshot mi = Monitor.latest; Monitor.latest = energy(18, 75, 0, 125, now); Monitor.latest.driveWh = mi.driveWh; Monitor.latest.miles = false; shot(v, out, "16k-energy-efficiency-km"); Monitor.latest = mi; }
+            Monitor.ride.atRate = 252; shot(v, out, "16l-energy-range"); themed(v, out, "energy-range"); Monitor.ride.atRate = Float.NaN;
+            tap(v, 400, 640); say("and back to the last ten minutes", DashView.energyView == 0);
+            com.nemesis.kilowatch.core.Ride was = Monitor.ride; Monitor.ride = new com.nemesis.kilowatch.core.Ride(); DashView.energyView = 1; shot(v, out, "16m-energy-drive-starting"); DashView.energyView = 0; Monitor.ride = plain;
+        }
         {   // creeping about in a car park, then parked: frames 0, 3, 6 and 12 s apart must show the same past (a car's video, 2026-12-24)
             com.nemesis.kilowatch.core.Power keepPower = new com.nemesis.kilowatch.core.Power();
             java.util.Random rnd = new java.util.Random(5);
@@ -238,6 +255,25 @@ public final class Preview {
                 keepPower.add(Monitor.latest = energy(kw, 27 + i / 40, 0, 125, now + i * 1000L));
                 if (i == 480 || i == 483 || i == 486 || i == 492) { { com.nemesis.kilowatch.core.Power was = Monitor.power; Monitor.power = keepPower; shot(v, out, "16e-energy-parked-" + (i - 480)); Monitor.power = was; } }
             }
+        }
+        {   // the first two miles: what it used, no mi/kWh yet
+            com.nemesis.kilowatch.core.Drives keepD = Monitor.drives, d = Monitor.drives = new com.nemesis.kilowatch.core.Drives(new Monitor.FileStore(new java.io.File(ctx.getFilesDir(), "first")));
+            float at1 = 0, from = Float.NaN;
+            for (int i = 0; i <= 40; i++) {
+                Monitor.latest = energy(18, 62, 0, i, now + i * 5000L); d.update(Monitor.latest, "", 0.142f);
+                android.graphics.Audit.start(); v.onDraw(new Canvas(new BufferedImage(v.width, v.height, BufferedImage.TYPE_INT_ARGB)));
+                boolean eff = android.graphics.Audit.where("mi/kWh") != null;
+                if (!eff) at1 = d.km() / 1.609344f; else if (Float.isNaN(from)) from = d.km() / 1.609344f;
+                if (!eff && at1 > 1.7f) shot(v, out, "16n-energy-first-miles");
+            }
+            say("mi/kWh from 2 miles: none at " + at1 + ", there at " + from, at1 < 2 && at1 > 1.7f && from >= 2 && from < 2.3f);
+            Monitor.drives = keepD;
+        }
+        {   // Kilowatch came in during the drive: no distance, and why; with nothing logged yet, and with a usual to go by
+            com.nemesis.kilowatch.core.Drives keepD = Monitor.drives, d = new com.nemesis.kilowatch.core.Drives(new Monitor.FileStore(new java.io.File(ctx.getFilesDir(), "none")));
+            Monitor.latest = energy(0, 62, 0, 125, now); d.update(Monitor.latest, "", 0.142f);
+            if (!d.joined()) System.out.println("FAIL joined");
+            Monitor.drives = d; shot(v, out, "16h-energy-joined"); v.height = 637; shot(v, out, "tb-energy-joined"); v.height = 720; themed(v, out, "energy-joined"); Monitor.drives = keepD;
         }
         Monitor.latest = energy(-34, 62, 0, 125, now); shot(v, out, "16b-energy-regen");
         Monitor.latest = energy(0, 62, 38, 125, now); shot(v, out, "16c-energy-parked");
@@ -436,6 +472,10 @@ public final class Preview {
         StarKey.wheelSaidAt = System.currentTimeMillis();
         shot(v, out, "8c3-star-keys-wheel-no-answer");
         StarKey.wheelSaid = null;
+        ctx.getSharedPreferences("settings", 0).edit().putInt("headHold", StarKey.PORT).putInt("wheelHold", StarKey.PRECONDITION).apply();
+        shot(v, out, "8c4-star-keys-held");
+        v.menuSub = 2; shot(v, out, "8c5-star-key-press-and-hold"); v.menuSub = 0;
+        ctx.getSharedPreferences("settings", 0).edit().remove("headHold").remove("wheelHold").apply();
         // Smart charging after three weeks at Home: leaves 7:40 on weekdays, 9:30 at weekends; tonight's plan
         {
             Monitor.FileStore fs = new Monitor.FileStore(ctx.getFilesDir());
@@ -609,7 +649,7 @@ public final class Preview {
         android.os.SystemClock.now += 70; shot(v, out, "0b-transition");
         android.os.SystemClock.now += 1000;
         v.onTouchEvent(new MotionEvent(52 * 1, 158, MotionEvent.ACTION_DOWN)); shot(v, out, "0c-pressed");
-        smooth(v, now);
+        smooth(v, out, now);
         { Snapshot was24 = Monitor.latest; v.page = 0; DashView.animations = false;
             for (int soc : new int[] { 0, 20, 50, 79, 100 }) { Monitor.latest = Decoder.decode(ac(), now); Monitor.latest.soc = soc; shot(v, out, "24-level-" + soc); }
             Monitor.latest = was24; DashView.animations = true; }
@@ -829,7 +869,9 @@ public final class Preview {
     }
 
     /** a switch of screens frame by frame: the rail stands still, the glow comes and goes evenly; and the Energy page's lights never jump */
-    static void smooth(DashView v, long now) {
+    private static float thickWant;
+
+    static void smooth(DashView v, File out, long now) throws Exception {
         Snapshot was = Monitor.latest;
         int[][] go = { { 0, 4 }, { 4, 0 }, { 3, 2 }, { 0, 3 } };
         Monitor.latest = energy(12, 62, 0, 125, now);
@@ -858,6 +900,27 @@ public final class Preview {
         }
         say(String.format(java.util.Locale.US, "the lights move evenly, whatever the reading does: at most %.3f of the way a frame", worst), worst < 0.06f);
         say(String.format(java.util.Locale.US, "and faster where more goes: %.1f times", fast / slow), fast > 3 * slow);
+        // from braking to pulling away and back, a new reading a second: a ribbon grows and narrows, it never jumps, and is there before the next
+        float most = 0, thick = v.flow.get(0), top = v.axis.get(0), scale = 0; boolean there = true, none = false;
+        for (int i = 0; i < 240; i++) {
+            if (i % 40 == 0) {
+                if (i > 0) there &= Math.abs(Math.abs(v.flow.get(0)) - thickWant) < 0.01f;
+                int k = i / 40; Monitor.latest = k % 3 == 2 ? energy(0, 20, 0, 125, now + 9000 + i) : energy(k % 3 == 0 ? -40 : 60, 20, 0, 125, now + 9000 + i);
+                float[] w = com.nemesis.kilowatch.core.Power.now(Monitor.latest); float sum = 0; for (float x : w) sum += Math.abs(x);
+                thickWant = Math.abs(w[0]) < 10 ? 0 : 62 * Math.abs(w[0]) / sum;
+            }
+            draw(v);
+            most = Math.max(most, Math.abs(v.flow.get(0) - thick)); thick = v.flow.get(0);
+            scale = Math.max(scale, Math.abs(v.axis.get(0) - top)); top = v.axis.get(0);
+            none |= Math.abs(thick) < 4;
+            android.os.SystemClock.now += 25;
+        }
+        say(String.format(java.util.Locale.US, "a ribbon glides: at most %.1f a frame, through nothing on the way to regen (%s), there within the second (%s)", most, none, there), most < 11 && none && there);
+        Monitor.latest = energy(40, 75, 0, 125, now + 50000); draw(v); android.os.SystemClock.now += 900; draw(v);
+        Monitor.latest = energy(-9, 75, 38, 125, now + 51000); draw(v);
+        for (int ms = 0; ms < 700; ms += 175) { android.os.SystemClock.now += 175; shot(v, out, "16i-energy-glide-" + (ms + 175)); }
+        android.os.SystemClock.now += 60000; Monitor.latest = energy(-40, 20, 0, 125, now + 99000); draw(v);
+        say("opened again, the ribbons are where they belong at once", v.flow.get(0) < -50 && v.flow.get(8) == 1);
         Monitor.latest = was;
     }
 
@@ -869,11 +932,27 @@ public final class Preview {
             shot(v, dir, "25-" + m[1] + "-" + name);
         }
         DashView.carShown = null; v.carImg = null; v.carTried = false;
+        // the owner's colour, on the page and where it's picked
+        android.content.SharedPreferences sp = v.getContext().getSharedPreferences("settings", 0);
+        for (String[] one : new String[][] { { null, "car_top.png" }, { "CVEV", "car_top_ev6.png" }, { "CEEV", "car_top_ioniq6.png" } }) {
+            DashView.carShown = one[0]; v.carImg = null; v.carTried = false;
+            for (com.nemesis.kilowatch.core.CarPaint.Paint x : com.nemesis.kilowatch.core.CarPaint.list(one[1])) { sp.edit().putString("carColor", x.id).apply(); shot(v, dir, "26-" + (one[0] == null ? "" : one[0].equals("CVEV") ? "ev6-" : "ioniq6-") + x.id + "-" + name); }
+            int was = v.page, sec = v.section; v.page = 3; v.section = 0; v.menuSub = 1; shot(v, dir, "26-colors" + (one[0] == null ? "" : one[0].equals("CVEV") ? "-ev6" : "-ioniq6")); v.page = was; v.section = sec; v.menuSub = 0;
+        }
+        DashView.carShown = null; v.carImg = null; v.carTried = false;
+        int was = v.page, sec = v.section; v.page = 3; v.section = 0; v.menuSub = 1; shot(v, dir, "26-colors");
+        sp.edit().remove("carColor").apply(); v.menuSub = 0; shot(v, dir, "26-row"); v.page = was; v.section = sec;
+        for (String[] x : new String[][] { { "nebula", "abyss-black" }, { "starfield", "abyss-black" }, { "day", "atlas-white" }, { "day", "abyss-black" } }) {   // hardest to see: black on the night sky, white on a light theme
+            CcncLook.Theme t = CcncLook.builtIn(x[0], 0); if (t.wall != null) t.picture = sky(x[0].equals("starfield")); CcncLook.use(t); v.restyle();
+            sp.edit().putString("carColor", x[1]).apply(); shot(v, dir, "26-" + x[0] + "-" + x[1] + "-" + name);
+        }
+        CcncLook.use(null); v.restyle();
+        sp.edit().remove("carColor").apply();
     }
 
     /** every settings list, scrolled to its end */
     static void lists(DashView v, File dir, String name) {
-        int[][] all = { { 0, 0, 0 }, { 1, 0, 0 }, { 2, 0, 0 }, { 2, 0, 1 }, { 3, 0, 0 }, { 4, 0, 0 }, { 4, 1, 0 }, { 4, 2, 0 }, { 4, 3, 0 }, { 5, 0, 0 }, { 6, 0, 0 } };
+        int[][] all = { { 0, 0, 0 }, { 0, 0, 1 }, { 1, 0, 0 }, { 2, 0, 0 }, { 2, 0, 1 }, { 3, 0, 0 }, { 4, 0, 0 }, { 4, 1, 0 }, { 4, 2, 0 }, { 4, 3, 0 }, { 5, 0, 0 }, { 6, 0, 0 } };
         for (int[] a : all) {
             v.page = 3; v.section = a[0]; v.remotePage = a[1]; v.menuSub = a[2];
             draw(v);
@@ -971,14 +1050,16 @@ public final class Preview {
     static void shot(DashView v, File dir, String name) {
         if (dir == null) { draw(v); return; }
         BufferedImage img = new BufferedImage(v.width, v.height, BufferedImage.TYPE_INT_ARGB);
+        int was = audit;
         android.graphics.Audit.start();
         android.graphics.Audit.onScreen = CcncLook.now != null && v.height == 720;
         v.onDraw(new Canvas(img));
         android.graphics.Audit.onScreen = false;
         if (!name.equals("0b-transition")) taps(v, name);
         if (!name.equals("0b-transition") && !v.pixelMode) for (String x : android.graphics.Audit.check(v.width, v.height)) { System.out.println("AUDIT " + name + ": " + x); audit++; }
-        save(img, new File(dir, name + ".png"));
-        if (LOOK == null || CcncLook.now != null || v.pixelMode || v.height != 720 || v.width != 1920 || name.startsWith("0")) return;
+        if (SAVE == null || audit > was || SAVE.contains(name)) save(img, new File(dir, name + ".png"));
+        // a car's colours have their own dark and light themes (26-day-*, 26-nebula-*)
+        if (LOOK == null || name.startsWith("26-") || CcncLook.now != null || v.pixelMode || v.height != 720 || v.width != 1920 || name.startsWith("0")) return;
         for (String id : LOOK.split(",")) {   // every screen in ccNC's look too, then as it was: the taps that follow use this frame's targets
             CcncLook.Theme l = CcncLook.builtIn(id, 0);
             if (l.wall != null) l.picture = sky(false);
@@ -991,4 +1072,12 @@ public final class Preview {
 
     /** KW_LOOK=nebula,day: every screen in these ccNC themes as well (look-*) */
     private static final String LOOK = System.getProperty("kw.look");
+
+    /** KW_SAVE=main: every screen is still drawn and checked, but only these are saved, and any with an AUDIT line (all of them were 1,000 pictures, 308 MB, a build) */
+    private static final java.util.Set<String> SAVE = !"main".equals(System.getProperty("kw.save")) ? null : new java.util.HashSet<String>(java.util.Arrays.asList(
+        "0-with-top-bar", "1-charging", "1d-smart-charging-waiting", "1e-tonight-plan", "2-plan", "3-sent-popup", "4-places", "5-places-editing", "6-history", "7-session",
+        "8a-settings-changes", "8b3-smart-charging-tonight", "8c-settings-keys-and-pop-ups", "8d-settings-rates", "8e-settings-remote-access", "8f-settings-backup", "8g-settings-help",
+        "11-fast-charging", "12-conditioning", "14-parked-charge-port", "15-whats-new", "16-energy", "16j-energy-this-drive", "17-drives", "17b-drive", "17d-driving", "22b-trip", "26-colors",
+        "look-nebula-1-charging", "look-nebula-2-plan", "look-nebula-6-history", "look-nebula-8a-settings-changes", "look-nebula-16-energy",
+        "look-day-1-charging", "look-day-2-plan", "look-day-6-history", "look-day-8a-settings-changes", "look-day-16-energy"));
 }

@@ -78,6 +78,13 @@ jobs:
           fi
           mksh -c 'echo "$KSH_VERSION"'
 
+      # the screens' checks measure text: without the car's font it comes out wider, and 101 checks failed unseen until 2026-12-28
+      - name: Install Roboto (the car's font, for the screens)
+        run: |
+          timeout 90 sudo apt-get install -y -qq fonts-roboto-unhinted > /dev/null 2>&1 || true
+          fc-cache -f > /dev/null 2>&1 || true
+          fc-list | grep -qi roboto || { echo "::warning title=Roboto::not installed: the screens are drawn, but their checks don't count"; echo KW_NOFONT=1 >> "$GITHUB_ENV"; }
+
       - name: Check the package scripts parse (sh and mksh)
         run: |
           for f in package/scripts/*.sh; do sh -n "$f"; mksh -n "$f"; done
@@ -153,10 +160,14 @@ jobs:
             dist/kilowatch-*.apk
             dist/SHA256SUMS
 
+      # the main screens and any that failed a check, not all of them (tools/preview/run.sh, KW_SAVE)
       - uses: actions/upload-artifact@v5
+        if: success() || failure()
         with:
           name: Kilowatch-screens-${{ github.sha }}
           path: build/preview/*.png
+          if-no-files-found: ignore
+          retention-days: 14
 
       - name: Attach files to the release
         if: github.event_name == 'release'

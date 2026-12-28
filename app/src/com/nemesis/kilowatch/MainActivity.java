@@ -23,6 +23,7 @@ public final class MainActivity extends Activity {
         view = new DashView(this);
         view.nav = nav;
         if (b != null) { view.page = b.getInt("page"); view.section = b.getInt("section"); }   // reopened for another look (frame)
+        else keys(getIntent());
         view.lookChanged = new Runnable() { public void run() { frame(); } };
         media = new CcncMedia(this, new Runnable() { public void run() { view.invalidate(); } });
         frame();
@@ -37,6 +38,17 @@ public final class MainActivity extends Activity {
         super.onNewIntent(i);
         setIntent(i);
         keepOn(!byItself(i));
+        keys(i);
+    }
+
+    /** the page asked for: a held star key opens the keys' (StarKey.Held), "Open Energy" the Energy page */
+    private void keys(Intent i) {
+        boolean energy = i != null && i.getBooleanExtra("energy", false);
+        if (i == null || !energy && !i.getBooleanExtra("keys", false)) return;
+        if (energy && view.page == 4) return;
+        view.go(energy ? 4 : 3);
+        if (!energy) view.section = 2;
+        view.invalidate();
     }
 
     /** touched: someone is using it, however it opened */

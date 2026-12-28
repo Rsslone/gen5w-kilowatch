@@ -12,5 +12,8 @@ license held by the maintainer (Nicholas Torkos), on the same terms as above.
 `car_top_ioniq6.png`: the Hyundai Ioniq 6, prepared the same way and shown on Ioniq 6 head
 units. Used under a license held by the maintainer (Nicholas Torkos), on the same terms.
 
+`paint.png`, `paint_ev6.png`, `paint_ioniq6.png`: where the paint is on each picture, for the
+*Car color* setting. Made from the pictures above by `tools/car_masks.py`, on the same terms.
+
 `vt323.ttf`: the VT323 font, Copyright 2011 The VT323 Project Authors, under the SIL Open
 Font License 1.1 (`vt323-OFL.txt`).

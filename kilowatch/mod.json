@@ -1,7 +1,7 @@
 {
   "id": "kilowatch",
   "name": "Kilowatch",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "hmgapi": ">=1.1.0",
   "system": {
     "model": [
@@ -55,6 +55,11 @@
         "id": "open",
         "title": "Kilowatch: Open",
         "broadcast": "com.nemesis.kilowatch.action.OPEN"
+      },
+      {
+        "id": "open_energy",
+        "title": "Kilowatch: Open Energy",
+        "broadcast": "com.nemesis.kilowatch.action.OPEN_ENERGY"
       }
     ]
   }

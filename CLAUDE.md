@@ -42,7 +42,7 @@ Maintainer: zpoon (Nick). Reference car: 2023 Ioniq 5 SEL, US, 260903.
   serials. No manufacturer files in the repo. Image exceptions: `app/assets/car_top.png`
   (Ioniq 5, 2026-12-07) and `car_top_ev6.png` (EV6, 2026-12-26; shown when `ro.build.product` starts with `CVEV`, `DashView.carFile`; `car_top_ioniq6.png` for `CEEV`, with the charge port further forward), top-down renders
   the owner holds a license for; they aren't covered by the AGPL (`app/assets/NOTICE.md`). Another car's picture: 760 x 391, body spanning x 5-723 and y 28-318. No other manufacturer images.
-- Version: 0.2.0 released 2026-12-27; the next is 0.2.1: energy from the battery total, car color. Bump once per release, not per change (`VERSION`, the manifest,
+- Version: 0.2.1 released 2026-12-27; the next is 0.2.2: star keys, car color, the Energy page (one release: Nick, 2026-12-28; `notes/energy-page.md`), the charge port on an Ioniq 6 (left out of What's new until an Ioniq 6 owner confirms it closes). Bump once per release, not per change (`VERSION`, the manifest,
   `kilowatch/mod.json`), with `WhatsNew`'s `ID` and `LINES`. Builds come from GitHub Actions
   (`.github/workflows/build.yml`, owner's call 2026-12-15), not from a session: every push to
   `main` and every PR builds `<VERSION>-beta.<n>` with versionCode n = run number + 20 (above
@@ -173,25 +173,37 @@ Maintainer: zpoon (Nick). Reference car: 2023 Ioniq 5 SEL, US, 260903.
   charges in our logs: 84 and 87 % reached the battery; Ioniq5_CAN's 95 % is the converter alone). DC, and "away" faster than 12 kW: nothing added.
   Sessions from before 0.1.2 keep their cost.
 - Battery level as a whole percent: `core/Level` (Jacob, 2026-12-27: 64 % here, 63 in the car). The car sends half percents and its screens and ccNC drop the half; never `Math.round` a level (the phone page and the server too). Logs, the status JSON and Home Assistant keep the half.
+- Car color (0.2.2; Nick, 2026-12-27; Settings > Changing settings > Car color, `carColor`, in backups): `core/CarPaint` puts one of ten colours on the grey picture where its mask
+  (`app/assets/paint*.png`, from `tools/car_masks.py`: run it for a new car picture) says there's paint, once per change (`DashView.painted`). Each car has its maker's paints by name
+  (Nick, 2026-12-28): Ioniq 5 and EV6 of 2022-2024, Ioniq 6 of 2023-2025. No maker publishes screen values: matched by eye, in daylight; `paint` dims them (`DAY`) and takes the bright spots off a
+  matte one. Correct one when an owner says it's off (Digital Teal is Nick's own car: bluer, 2026-12-28). Ids never change. `DashView.stage`: the page a little lighter behind a dark car (darker behind a light one on a light theme), as much as the paint needs: broad and even. A glow close around the car and a line on its outline were tried, and Nick didn't like them. A new picture: grey, its paint clearly brighter than glass and trim. Preview `26-*`. Seen on Nick's car (beta.310, 2026-12-28).
 - Energy added while charging (`core/Added`, `Session.shown`; Nick, 2026-12-26): the level's half percents are some 4 min apart at 7 kW, so between them the power (AC less the usual losses) is added up,
   kept within the level's figure and one step above it. Only shown (dash, phone page, server, Home Assistant): the log and cost use `kwh`. Test: `CoreTest.added`.
 - Energy page (`DashView.energy`, page 4, second on the rail; owner's call, 2026-12-24: its own page, not on the Charging page): the battery with a
   ribbon to each of the four, as thick as its share (regen runs back in green), this drive's totals with mi/kWh next to the usual (`Sessions.recent`, last 300 mi), a trend line per reading on its own scale, and the last 10 minutes net, with average and peak (quarter-minute averages by the clock, `Power.points`, so a short burst reads lower; counted back from now at first, which redrew the past every few seconds, seen on a car 2026-12-24). Look after a reference the owner sent (2026-12-24): darker glass cards (`glass`), a teal-to-lime line (`GLOW`), a fine grid, a gauge with a marker
   (`core/Power`, in memory). Colours (`USE`) checked for colour blindness with their names beside. Paths are made once per reading, not per frame.
-  This drive's totals are the car's own (`Snapshot.driveWh`): they restart with each drive; the distance is only known when Kilowatch saw the drive start. The readings:
+  This drive's totals are the car's own (`Snapshot.driveWh`): they restart with each drive; the distance is only known when Kilowatch saw the drive start. Otherwise the page says so (`Drives.joined`, 0.2.2; an owner's photo, 2026-12-27). The readings:
   drivetrain, climate, electronics and battery care, as the car's own Electricity use screen (`HKMC_TAppEV3`, the method that fills
   `ElectricPowerData`): `MCU_MG1/MG2PWRAVNKWVAL` signed 10-bit kW (minus regen), `DATC_CLMTPWRCNSMPTN_W` and `DATC_BATTERYCOMPPWRCON_W` 20 W steps,
   `PWR_OTHER_ECU` 10 W, `XEV_BATHEATPWRMONCON_W` 100 W. Only for data generation 2 on (`HEV_CANDB_GEN` = `getCanDBGenerationInfo`); older cars use other
   readings. Climate checked against the car's own counter in four logs; until 0.1.3 it was read as 100 W steps (five times too high) and the
   battery heater as watts. The motors' totals (`MCU_MG*MOTPOWER_WH`) are net of regen (an owner's log, 2026-12-27: 7.5 kWh, against 8.0 by the live power with its minus and 9.3 without).
-- #71 (an Ioniq 6, 0.1.3; fixed for 0.2.0): each motor's total can stay at 32,767 Wh instead of coming round: `Drives.topped` adds up that motor's live power from there (TO CHECK with the owner's log).
-  V2L: its time and range estimates are filled in with V2L off there; V2L is charging status `VCMS_CHGALARM_STA` 9 (11 V2G), what the car's EV app starts a V2L log entry on.
+- #71 (an Ioniq 6, 0.1.3; fixed for 0.2.0): each motor's total can stay at 32,767 Wh instead of coming round: `Drives.topped` adds up that motor's live power from there. Checked with his log (0.1.3, 2026-12-28): over two drives of 95 km the live power added up to within 1 % of the motors' own totals; one of them made three times as big, so that it stops at the top, came out 1.5 % high. The stuck drives themselves weren't in the log. The two he logged before (35 kWh for 83 and 76 % of the battery) stay wrong in his drive log.
+  V2L: its time and range estimates are filled in with V2L off there; V2L is charging status `VCMS_CHGALARM_STA` 9 (11 V2G), what the car's EV app starts a V2L log entry on; in his log it's 0, 2, 8, 12 or 13, never 9, and no reading is V2L now.
 - Losses (0.2.1; an owner's 4.3 mi/kWh that was 3.9, 2026-12-27): the four parts miss about a tenth of what leaves the battery (his log: the four at 90.4 to 90.9 % of the car's
   own total at nine points in a row; the level agreed: 11 % of a 73.5 kWh pack, 8.1 kWh, against 8.0). The total is `XEV_BATPWRSUM_KWH` (`Snapshot.batteryWh`): tenths of a kWh but in
   whole kWh, cut off, and back at 0 as soon as READY goes off, before the others. So `Drives.losses` grows a fifth part (`Power.LOSSES`, `wh[4]`, CSV 18) with the four and holds the sum to
   that whole kWh: exact at each step, right again after a restart. A total that doesn't fit the four (`fits`) isn't used for that drive. Older drives, and cars without it: `guess`, a share of
   the four (`LOST` 10.5 %, or the owner's own from 15 kWh of measured drives, `learn`), written empty and shown with "≈". Everything that adds up a drive must take all five; power now has four.
   One car, one drive so far. A pass over every calculated figure followed (0.2.1): `ELECTRIC_DTE` reads 0 for a moment as the car goes on or off (no reading above 5 %); a temperature is rounded once, in the unit shown (`Format.temp`); every drive goes to the server once more (`cloudLosses`). -40 outside is no reading (the same car gave nothing else); it would have warmed and defrosted every morning. Test: `CoreTest.batteryTotal`.
+- Energy page's layout (0.2.2; Nick, 2026-12-28; `notes/energy-page.md`): this drive's mi/kWh is the big number (from 2 mi, `Ride.ENOUGH_KM`, also in ccNC's widget; before, the kWh it used), units are in the table's headings, a part with nothing now and all
+  drive is grey. The chart: blue over its line, green under it, no gradient along it. A tap anywhere on it goes from the last 10 minutes to this drive (kW over its time) to its mi/kWh
+  (over its distance, dotted: the usual), kept in `energyView`; beside each part's name its own last 10 minutes on its own scale (`trends`; back on 2026-12-28, Nick missed them); the last two from `core/Ride`, in memory. Range is the car's own; ours only as a warning (`Ride.atRate`: under 90 % of the
+  car's at the rate of the last 24 km). Older notes on this page's `GLOW` line and right card mean the look before. Preview `16j`-`16m`; test `CoreTest.ride`.
+- Energy page's motion (`core/Glide`, 0.2.2; Nick, 2026-12-28): a new reading's ribbons, battery colour and chart (scale and newest point) glide there in 0.7 s,
+  never past it, done before the next reading. The ribbons' thickness glides with its sign (`flows`), not the kW: that would swell the other three on the way through
+  nothing. Numbers and words are never animated (he tried it: distracting). Their paths are made per frame only while something moves. At once when the page
+  was away for 3 s, and in the preview's still pictures (`animations`). Preview `16i*`. Smooth on Nick's car (2026-12-28).
 - Drive log (`core/Drives`, 2026-12-24; History > Drives, a drive's page, `drives.csv`, exported): from the car's own totals, which restart each time it's
   switched on. The open drive is in `drive.csv` every 20 s; after a restart it goes on while the totals and the odometer only went up, else it's logged as it
   was. Logged 60 s after READY goes off (or at the next reading), from 0.5 km. Set off before the head unit was up: the start is where the last drive ended,
@@ -283,7 +295,7 @@ Maintainer: zpoon (Nick). Reference car: 2023 Ioniq 5 SEL, US, 260903.
 - The Charging page's Last session card (when not charging) opens that session's page (`page` 2,
   `session`); its Back returns to the Charging page (`sessionFromCharging`). Preview `14b`.
 - Tester feedback on the Energy page (2026-12-25): its battery is the Charging page's (`cells`, five pairs of 20 % with the last one part filled, one method for both, so also the wave, the next cell coming up and the warming); the lights keep their own place and
-  easing speed (`dotAt`, `dotSpeed`), as taking them from the clock made them jump at each reading; drawn every 30 ms. The rail's bolt goes to the Charging page (`go(0)`), and still counts its seven taps. Preview: `smooth` checks the lights,
+  easing speed (`dotAt`, `dotSpeed`), as taking them from the clock made them jump at each reading; two on a ribbon and at half the speed since 0.2.2, and no dot at the end of the small trend lines (Nick, 2026-12-28: five were too busy); drawn every 30 ms. The rail's bolt goes to the Charging page (`go(0)`), and still counts its seven taps. Preview: `smooth` checks the lights,
   the glow and the rail frame by frame.
 - Background: the accent glow (`glow`, a layer over the same vignette, eased in and out with the screens, `background`) only on the Charging page (behind the car); other pages the same
   vignette without it, so it doesn't show through their cards. A new screen fades in under the
@@ -340,10 +352,14 @@ Maintainer: zpoon (Nick). Reference car: 2023 Ioniq 5 SEL, US, 260903.
   plugged in, opens otherwise, each with its own checks); what happened shows as the car's own toast. With HMG-API, `kilowatch/mod.json`
   `star_key` offers both in ButtonSettings (HMG-API's launcher receiver sends the broadcast).
   Without HMG-API (NEMESIS package), Settings > Keys and pop-ups gives each key Off / Precondition /
-  Charge port / Open Kilowatch: the head unit's ★ from the app (`StarKey.setHeadUnit`: the mode service's
+  Charge port / Open Kilowatch (the page it was on) / Open Energy (0.2.2; fixed choices rather than a page picker, Nick, 2026-12-27; `...action.OPEN_ENERGY`, a new action goes in the
+  manifest, mod.json and the three package scripts too): the head unit's ★ from the app (`StarKey.setHeadUnit`: the mode service's
   `setCustomKey`, no caller check, takes effect at once; the car's own previous action kept in
-  `starPrev`); the wheel's ★ only as root (`persist.sys.key.swrccustom`, no setter in the
-  service): `StarKey.setWheel` writes `files/star-wheel` ("on|port|open|off <time>"), and the
+  `starPrev`); both keys through the mode service since 0.2.2: the wheel's is `setKey(5, action)`, as the car's own page and ccNC do. It saves a copy per driver
+  profile (`/oem_data/mode/<n>_persist.sys.key.*`) and goes back to that at every start (`onSystemReady`), so the wheel's key, until then only a property set as root, was None after a restart; a press
+  then opened the car's button settings, and that page sets both keys to None when it doesn't know their action (an Ioniq 6 owner in Canada, 2026-12-27). A held key sends None whatever it's set to, which opened
+  the page too: `StarKey.Held` takes it (ordered, priority 900) and opens our keys page, or does what was chosen for a long press (`headHold`/`wheelHold`, ours alone, so it works whatever a press does and with HMG-API; `EXTRA_RUNNING_STATE` 2 is a hold, 1 a press; Nick, 2026-12-27). `StarKey.keep` saves keys set the old way, at each start of the service; preun.sh/post.sh also change the saved
+  copies (`star.files`). Confirmed on Nick's car (beta.310, 2026-12-28): press and hold each do their own, and both stay after a restart. Fallback without `setKey`: `StarKey.setWheelAsRoot` writes `files/star-wheel` ("on|port|open|off <time>"), and the
   package's root service `package/svc/star-wheel.sh` applies each new request once (the car's
   own previous action in `star-wheel.prev`, last request in `star-wheel.seen`, state folder), so a
   key changed later in the car's settings stays. preun.sh puts a key that points at either
@@ -389,6 +405,7 @@ Maintainer: zpoon (Nick). Reference car: 2023 Ioniq 5 SEL, US, 260903.
   "unknown", and miles read as km) and connects again when its settings change.
 - Keep the checks quick (Nick, 2026-12-26: a build had grown to 8 min): the Smart charging test shortens the car's read-back wait (`CarWriter.readBack`, 4 s on the car) and `settle()` waits for our threads, not a fixed time;
   frames nobody looks at are worked out, not painted (`Preview.draw`, `Canvas.dry`); pictures are saved beside the drawing, so never draw on an image after `save`.
+- A build keeps some 40 screens for 14 days (Nick, 2026-12-28: it was 1,000 pictures, 308 MB): the main ones (`Preview.SAVE`) and any that failed a check; all are still drawn and checked. A new page's main picture goes on that list; `KW_SAVE=all`, or a run outside GitHub, saves every one. An AUDIT line fails the build since then; GitHub's machine needs Roboto for that (it had none, and 101 checks failed there unseen).
 - `tools/preview/run.sh`: draws every screen off-car to PNGs (Java2D stand-ins for
   android.graphics in `tools/preview/stubs`); look at them after any UI change.
   README images: `KW_HW=1 KW_ANIM=1 tools/preview/run.sh`, then copy into `docs/mockups/`
@@ -452,6 +469,10 @@ Maintainer: zpoon (Nick). Reference car: 2023 Ioniq 5 SEL, US, 260903.
   readings" line). The battery's own current and voltage may be in its diagnosis answers (the DC log stick). Range added (range now
   minus at plug-in, `Session.range0/range1`, in memory only) is shown with the energy added.
 - Lifetime AC/DC charge counts (a user's question, 2026-12-26): in the battery controller, `22 01 11`; no stock service has them and the car doesn't ask for them. Review in `notes/charge-counts.md`, the wider picture and next steps in `notes/diagnostic-reads-carryover.md`; asking ourselves isn't approved.
+- Long-term goal (Nick, 2026-12-27): suggestions from the owner's own history, `notes/suggestions.md`. Two rules come first: never leave the owner short of charge, never cost them more; unsure means
+  saying nothing. Milestones there; nothing is shown before the replay and the silent run.
+- Planned, after 0.2.2 (Nick, 2026-12-27): seasonal rates. A place's prices and time-of-use hours for summer and for winter, with the dates they change (`core/TimeOfUse`, `ChargePlan.rate`; `Sessions.price` takes the
+  season of the time each bit went in; saved places without seasons stay as they are; holidays with it if simple). Useful by itself, and needed before loading utility rates (`notes/suggestions.md`).
 - Planned (owner, 2026-12-23; first meant for 0.1.3, which became a crash fix): stop and resume a charge from Home Assistant, `notes/home-assistant-stop.md`.
 - HMG-API side: named readings for charging (power, time left, limits, inlet, V2L) in
   HMG-API core, then reviewed commands; the mod reads the EV service directly until then.

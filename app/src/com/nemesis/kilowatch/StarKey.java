@@ -8,7 +8,7 @@ import com.nemesis.kilowatch.core.Snapshot;
 
 /**
  * The ★ key (head unit or steering wheel). Through HMG-API, kilowatch/mod.json offers
- * "Kilowatch: Precondition", "Kilowatch: Charge port" and "Kilowatch: Open" in the car's button settings;
+ * "Kilowatch: Precondition", "Kilowatch: Charge port", "Kilowatch: Open" and "Kilowatch: Open Energy" in the car's button settings;
  * with the NEMESIS package, Settings > Keys and pop-ups points a key at one of them. A press sends
  * the chosen action here.
  *   Precondition works like the button on the Charging page: starts the car's battery warming,
@@ -16,28 +16,30 @@ import com.nemesis.kilowatch.core.Snapshot;
  *   conditioning on, cold enough).
  *   Charge port works like the button under the car: opens the port, or closes it while the car
  *   reports it open and nothing is plugged in; only in Park, changes allowed (ChargePort.toggle).
- *   Open Kilowatch brings its screen up.
+ *   Open Kilowatch brings its screen up, on the page it was on; Open Energy goes to the Energy page.
  * What happened shows as the car's own toast, since Kilowatch's screen is usually not open.
  */
 public final class StarKey extends BroadcastReceiver {
     static final String ACTION = "com.nemesis.kilowatch.action.PRECONDITION";
     static final String ACTION_PORT = "com.nemesis.kilowatch.action.CHARGE_PORT";
     static final String ACTION_OPEN = "com.nemesis.kilowatch.action.OPEN";
+    static final String ACTION_ENERGY = "com.nemesis.kilowatch.action.OPEN_ENERGY";
     /** for other apps' routines (ccNC Automation; docs/integration.md), not for the keys: what the buttons "100% once" and
      *  "Skip tonight" do, with the same checks. Extra "on" (boolean): PRECONDITION and FULL_CHARGE start or cancel, and CHARGE_PORT opens or closes, instead of toggling */
     static final String ACTION_FULL = "com.nemesis.kilowatch.action.FULL_CHARGE";
     static final String ACTION_SKIP = "com.nemesis.kilowatch.action.SKIP_TONIGHT";
 
-    /** what a key can do: 0 the car's own setting, 1 Precondition, 2 Charge port (open, or close while open), 3 Open Kilowatch */
-    static final int OFF = 0, PRECONDITION = 1, PORT = 2, OPEN = 3;
-    static final String[] NAMES = { "Off", "Precondition", "Charge port", "Open Kilowatch" };
+    /** what a key can do: 0 the car's own setting, 1 Precondition, 2 Charge port (open, or close while open), 3 Open Kilowatch, 4 Open Energy.
+     *  The numbers are saved (headHold, wheelHold): never change or reuse one */
+    static final int OFF = 0, PRECONDITION = 1, PORT = 2, OPEN = 3, ENERGY = 4;
+    static final String[] NAMES = { "Off", "Precondition", "Charge port", "Open Kilowatch", "Open Energy" };
     /** the request words the star-wheel service reads (package/svc/star-wheel.sh) */
-    static final String[] WORDS = { "off", "on", "port", "open" };
+    static final String[] WORDS = { "off", "on", "port", "open", "energy" };
 
-    static String action(int what) { return what == PORT ? ACTION_PORT : what == OPEN ? ACTION_OPEN : ACTION; }
+    static String action(int what) { return what == PORT ? ACTION_PORT : what == OPEN ? ACTION_OPEN : what == ENERGY ? ACTION_ENERGY : ACTION; }
 
     static int of(String action) {
-        return ACTION.equals(action) ? PRECONDITION : ACTION_PORT.equals(action) ? PORT : ACTION_OPEN.equals(action) ? OPEN : OFF;
+        return ACTION.equals(action) ? PRECONDITION : ACTION_PORT.equals(action) ? PORT : ACTION_OPEN.equals(action) ? OPEN : ACTION_ENERGY.equals(action) ? ENERGY : OFF;
     }
 
     /** how it went, for an app that waits for it (an ordered broadcast): the same numbers ccNC's own apps answer each other with */
@@ -74,6 +76,7 @@ public final class StarKey extends BroadcastReceiver {
     /** does what was asked, off the UI thread; null for an action that isn't ours. An empty sentence: nothing worth saying */
     static Answer answer(Context c, String action, boolean asked, boolean on) throws Exception {
         if (ACTION_OPEN.equals(action)) { open(c, false); return new Answer(true, ""); }
+        if (ACTION_ENERGY.equals(action)) { c.startActivity(screen(c).putExtra("energy", true)); return new Answer(true, ""); }
         if (ACTION_FULL.equals(action)) return full(c, asked, on);
         if (ACTION_SKIP.equals(action)) return skip(c);
         if (ACTION_PORT.equals(action)) return port(c, asked, on);
@@ -143,9 +146,12 @@ public final class StarKey extends BroadcastReceiver {
 
     /** Kilowatch's screen, as its launcher tile opens it. onPlug: opened by itself, so it doesn't keep the screen on */
     static void open(Context c, boolean onPlug) {
-        c.startActivity(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setClassName(c, "com.nemesis.kilowatch.MainActivity")
-            .putExtra("onPlug", onPlug)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP));
+        c.startActivity(screen(c).putExtra("onPlug", onPlug));
+    }
+
+    private static Intent screen(Context c) {
+        return new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setClassName(c, "com.nemesis.kilowatch.MainActivity")
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
     }
 
     // ---- the ★ keys themselves, without HMG-API (the NEMESIS package)
@@ -247,14 +253,60 @@ public final class StarKey extends BroadcastReceiver {
     /** the request file the package's star-wheel service (package/svc/star-wheel.sh) reads */
     static final String WHEEL_REQUEST = "star-wheel";
 
+    /** the wheel's key for IModeManager.setKey (the head unit's is 3) */
+    private static final int WHEEL_KEY = 5;
+
     /**
-     * Points the steering wheel's ★ key at Kilowatch, or back at what it did before. Only root
-     * can set that key (persist.sys.key.swrccustom; the mode service has no setter for it), so
-     * this writes a request that the NEMESIS package's root service applies within a few
-     * seconds, and waits for it. Without that service (the HMG-API mod) nothing answers: the
-     * car's own button settings offer Kilowatch there.
+     * Points the steering wheel's ★ key at Kilowatch, or back at what it did before, through the
+     * mode service (setKey), as the car's own button settings do. The service keeps a copy per
+     * driver profile and puts the key back to it at every start of the head unit: until 0.2.2 only the property was
+     * changed, by the package's root service, so the key was None again after a restart, and
+     * None opens the car's button settings, which then set both keys to None.
      */
     static void setWheel(Context c, int what) {
+        android.content.SharedPreferences sp = c.getSharedPreferences("settings", Context.MODE_PRIVATE);
+        try {
+            String now = prop("persist.sys.key.swrccustom", WHEEL_NONE), to;
+            if (what != OFF) {
+                if (of(now) == OFF) sp.edit().putString("wheelPrev", now).apply();
+                to = action(what);
+            } else {
+                to = sp.getString("wheelPrev", WHEEL_NONE);
+                if (to == null || to.isEmpty() || of(to) != OFF) to = WHEEL_NONE;
+            }
+            key(WHEEL_KEY, to);
+            if (wheel() == what) {
+                CarWriter.log(c, "wheel ★ key: " + (what != OFF ? NAMES[what] : "back to " + to));
+                Monitor.notice(what != OFF ? "Wheel star key: " + NAMES[what] : "Wheel star key: back to the car's setting");
+                said(true, null);
+                return;
+            }
+            CarWriter.log(c, "wheel ★ key: the mode service didn't change it");
+        } catch (Throwable t) {
+            CarWriter.log(c, "wheel ★ key: not through the mode service (" + HevSource.root(t) + ")");
+        }
+        setWheelAsRoot(c, what);
+    }
+
+    /**
+     * Once at each start of the service: a key that is ours is set again through the mode service, so its saved
+     * copy says so too. For keys set by an older version or by an update's post.sh, which only change the property.
+     */
+    static void keep(Context c) {
+        try {
+            int w = wheel(), h = headUnit();
+            if (w != OFF) key(WHEEL_KEY, action(w));
+            if (h != OFF) mode("setCustomKey", action(h));
+        } catch (Throwable t) {
+            CarWriter.log(c, "★ keys: couldn't save them with the car (" + HevSource.root(t) + ")");
+        }
+    }
+
+    /**
+     * For a mode service without setKey: writes a request that the NEMESIS package's root service applies
+     * within a few seconds, and waits for it. It lasts until the head unit restarts.
+     */
+    private static void setWheelAsRoot(Context c, int what) {
         try {
             java.io.FileOutputStream o = new java.io.FileOutputStream(new java.io.File(c.getFilesDir(), WHEEL_REQUEST));
             try {
@@ -288,6 +340,59 @@ public final class StarKey extends BroadcastReceiver {
         Class<?> api = Class.forName("com.hkmc.mode.IModeManager");
         if (args.length == 0) return api.getMethod(method).invoke(svc);
         return api.getMethod(method, String.class).invoke(svc, args[0]);
+    }
+
+    private static void key(int which, String action) throws Exception {
+        Object b = Class.forName("android.os.ServiceManager").getMethod("getService", String.class).invoke(null, "com.hkmc.micom.mode");
+        if (b == null) throw new IllegalStateException("the car's mode service isn't running");
+        Object svc = Class.forName("com.hkmc.mode.IModeManager$Stub").getMethod("asInterface", android.os.IBinder.class).invoke(null, b);
+        Class.forName("com.hkmc.mode.IModeManager").getMethod("setKey", int.class, String.class).invoke(svc, which, action);
+    }
+
+    /** what holding a ★ key does (OFF: nothing of ours). Ours alone: the car has no setting for it */
+    static int hold(Context c, boolean wheelKey) {
+        int w = c.getSharedPreferences("settings", Context.MODE_PRIVATE).getInt(wheelKey ? "wheelHold" : "headHold", OFF);
+        return w > OFF && w < NAMES.length ? w : OFF;
+    }
+
+    static void setHold(Context c, boolean wheelKey, int what) {
+        c.getSharedPreferences("settings", Context.MODE_PRIVATE).edit().putInt(wheelKey ? "wheelHold" : "headHold", what).apply();
+        CarWriter.log(c, (wheelKey ? "wheel" : "head unit") + " ★ key held: " + NAMES[what]);
+    }
+
+    /**
+     * A held ★ key. The car sends "None" for it whatever the key is set to (with EXTRA_RUNNING_STATE 2, where a press has 1; never
+     * both), its button settings open on that, and that page sets a key back to None when it doesn't know its action. So a held key does what
+     * was chosen for it here, and with nothing chosen, on a key whose press is ours, Kilowatch's own page for the keys opens instead of the
+     * car's: it's an ordered broadcast, we come before the car's page (0) and after ccNC Home (1000), which keeps a key held for its own apps.
+     */
+    public static final class Held extends BroadcastReceiver {
+        static final int NOTHING = -1, PAGE = -2;
+
+        /** what to do with this broadcast: an action of ours, PAGE, or NOTHING (the car's) */
+        static int todo(Context c, String action, int state, boolean hmg) {
+            boolean wheelKey = WHEEL_NONE.equals(action);
+            if (!wheelKey && !HEAD_NONE.equals(action) || state != 2) return NOTHING;
+            int what = hold(c, wheelKey);
+            if (what != OFF) return what;
+            return !hmg && (wheelKey ? wheel() : headUnit()) != OFF ? PAGE : NOTHING;   // with HMG-API the car's page knows our actions
+        }
+
+        /** others that wait for a held key: they still get it, as from ccNC Home */
+        private static final String[] OTHERS = { "com.nemesis.manager", "com.daudio.app.voicememo" };
+
+        @Override
+        public void onReceive(Context c, Intent i) {
+            int what = isOrderedBroadcast() ? todo(c, i.getAction(), i.getIntExtra("com.hkmc.mode.EXTRA_RUNNING_STATE", 0), hmgApi()) : NOTHING;
+            if (what == NOTHING) return;
+            try {
+                if (what == PAGE) c.startActivity(new Intent(Intent.ACTION_MAIN).setClassName(c, "com.nemesis.kilowatch.MainActivity").putExtra("keys", true)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP));
+                else c.sendBroadcast(new Intent(action(what)).setClass(c, StarKey.class));   // as a press of a key set to it
+                abortBroadcast();
+                for (String p : OTHERS) c.sendBroadcast(new Intent(i).setComponent(null).setPackage(p));
+            } catch (RuntimeException ignored) { }   // left to the car's page
+        }
     }
 
     private static String prop(String key, String def) {

@@ -158,6 +158,10 @@ public final class Drives {
     /** km of this drive, or of the one just ended; NaN when its start wasn't seen */
     public float km() { return open != null ? open.km() : km; }
 
+    private volatile boolean joined;
+    /** Kilowatch came in during this drive, so its distance isn't known (the Energy page says so) */
+    public boolean joined() { return joined; }
+
     /** Wh braking gave back on this drive, or the one just ended; NaN when not known */
     public float regen() { return open != null ? open.regen : regen; }
 
@@ -236,7 +240,8 @@ public final class Drives {
             float since = s.odoKm - lastOdo;
             boolean fits = since >= 0 && since <= 3 && all <= 1500 && since <= 0.013f * all + 0.2f;
             km = Float.NaN;
-            if (!fits && all > 150) return;   // joined in the middle: not known, not logged
+            joined = !fits && all > 150;
+            if (joined) return;   // joined in the middle: not known, not logged
             open = new Drive();
             drop = !keep;
             open.start = s.time; open.odo0 = fits ? lastOdo : s.odoKm; open.soc0 = s.soc; open.from = place;

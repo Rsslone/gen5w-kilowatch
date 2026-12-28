@@ -136,6 +136,7 @@ class SelfHosted(unittest.TestCase):
         api(base, "/api/car/session", {"start": 1, "end": 1796000000000, "kind": "ac", "soc0": 52, "soc1": 80,
                                       "kwh": 21.7, "place": "Home"}, tok)
         self.assertIn("21.7 kWh", b.get("/"))
+        self.assertIn("<span data-t='1' data-d=1></span> Home", b.get("/"), "under the time it began, in the viewer's own time zone")
         # drives: kept, shown against the usual, deleted when the car says so
         d = {"start": 10, "end": 1796000000000, "km": 21.5, "kwh": 5.5, "drive_kwh": 3.5, "climate_kwh": 1.8, "electronics_kwh": 0.2, "battery_kwh": 0,
              "recovered_kwh": 0.87, "from": "Home", "to": "<b>Work", "vs_usual": 22.0, "driving": 6.0, "cost": 0.78, "vin": "NO"}

@@ -48,7 +48,7 @@ public final class Signals {
         "DATC_OUTSIDE_TEMP",
         // the charge port door (ChargePort on the car): Park from the system service (1 = P), and
         // the body control service's charging-door status (type, open/close state, warning; TO CHECK)
-        "MICOM_GEAR_P", "BCM_CDM_TYPE", "BCM_CDM_STATE", "BCM_CDM_WARN",
+        "MICOM_GEAR_P", "BCM_CDM_TYPE", "BCM_CDM_STATE", "BCM_CDM_WARN", "BCM_SBCM_STATE",
         // charging readings the EV service doesn't have (ChargeInfo on the car; read only): the
         // telematics CAN service's charger power (as the car's telematics app reports live charging
         // power: OBC AC power, else CCM mains power, else VCMS EVSE power; x100 of the service's

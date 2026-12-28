@@ -22,12 +22,13 @@ log() { echo "$(date 2>/dev/null) preuninstall: $*" >> "$LOG" 2>/dev/null; }
 STAR=com.nemesis.kilowatch.action.PRECONDITION
 PORT=com.nemesis.kilowatch.action.CHARGE_PORT
 OPEN=com.nemesis.kilowatch.action.OPEN
+ENERGY=com.nemesis.kilowatch.action.OPEN_ENERGY
 HEAD_NONE=com.mobis.intent.action.CUSTOM_SHORTCUT
 WHEEL_NONE=com.mobis.intent.action.SWRC_CUSTOM_SHORTCUT
 set_head() { service call com.hkmc.micom.mode 37 s16 "$1" >/dev/null 2>&1 || setprop persist.sys.key.custom "$1"; }
 # A key pointing at Kilowatch would do nothing once the app is gone: back to "None", and a note
 # (holding the action) so an update's postinstall points it at Kilowatch again (an update runs this too).
-ours() { [ "$1" = "$STAR" ] || [ "$1" = "$PORT" ] || [ "$1" = "$OPEN" ]; }
+ours() { [ "$1" = "$STAR" ] || [ "$1" = "$PORT" ] || [ "$1" = "$OPEN" ] || [ "$1" = "$ENERGY" ]; }
 star_release() {
     k=$(getprop persist.sys.key.custom 2>/dev/null)
     if ours "$k"; then
@@ -39,6 +40,16 @@ star_release() {
     fi
 }
 star_release
+# The mode service's own copies, one per driver profile, which it goes back to at every start: None in
+# place (the files stay the car's), with a note for an update.
+OEM=${KWT_OEM:-/oem_data/mode}
+rm -f "$STATE/star.files"
+for f in "$OEM"/*persist.sys.key.custom "$OEM"/*persist.sys.key.swrccustom; do
+    [ -f "$f" ] || continue
+    k=$(cat "$f" 2>/dev/null); ours "$k" || continue
+    case "$f" in *swrccustom) none=$WHEEL_NONE ;; *) none=$HEAD_NONE ;; esac
+    echo "$k $f" >> "$STATE/star.files"; echo "$none" > "$f"; log "saved ★ key ${f##*/}: back to None"
+done
 
 [ -d "$DATA" ] || { log "no app data at $DATA: nothing to keep"; exit 0; }
 am force-stop "$PKG" >/dev/null 2>&1   # nothing half-written while it's copied

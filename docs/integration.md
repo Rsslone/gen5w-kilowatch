@@ -74,6 +74,7 @@ Send a broadcast to `com.nemesis.kilowatch`. Kilowatch makes the same checks as 
 | `com.nemesis.kilowatch.action.FULL_CHARGE` | Charges to 100% once, then puts the limits back, or cancels that |
 | `com.nemesis.kilowatch.action.SKIP_TONIGHT` | Smart charging leaves tonight alone |
 | `com.nemesis.kilowatch.action.OPEN` | Opens Kilowatch |
+| `com.nemesis.kilowatch.action.OPEN_ENERGY` | Opens Kilowatch on the Energy page |
 | `com.nemesis.kilowatch.action.CHARGE_PORT` | Opens the charge port, or closes it (in Park; closes only unplugged) |
 
 | Extra (boolean) | |

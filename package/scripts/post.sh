@@ -16,13 +16,14 @@ log() { echo "$(date 2>/dev/null) postinstall: $*" >> "$LOG" 2>/dev/null; }
 STAR=com.nemesis.kilowatch.action.PRECONDITION
 PORT=com.nemesis.kilowatch.action.CHARGE_PORT
 OPEN=com.nemesis.kilowatch.action.OPEN
+ENERGY=com.nemesis.kilowatch.action.OPEN_ENERGY
 HEAD_NONE=com.mobis.intent.action.CUSTOM_SHORTCUT
 WHEEL_NONE=com.mobis.intent.action.SWRC_CUSTOM_SHORTCUT
 set_head() { service call com.hkmc.micom.mode 37 s16 "$1" >/dev/null 2>&1 || setprop persist.sys.key.custom "$1"; }
 # The ★ keys as they were before an update (preun.sh's notes: the action, or empty from a
 # version before the charge port choice, which meant Precondition). The app's choices set them
 # afterwards (the wheel's through the star-wheel service, svc/star-wheel.sh).
-noted() { a=$(cat "$1" 2>/dev/null); [ "$a" = "$PORT" ] || [ "$a" = "$OPEN" ] || a=$STAR; echo "$a"; }
+noted() { a=$(cat "$1" 2>/dev/null); [ "$a" = "$PORT" ] || [ "$a" = "$OPEN" ] || [ "$a" = "$ENERGY" ] || a=$STAR; echo "$a"; }
 star_setup() {
     if [ -f "$STATE/star.head" ]; then
         a=$(noted "$STATE/star.head"); set_head "$a"; rm -f "$STATE/star.head"; log "head unit ★ key: $a again"
@@ -32,6 +33,13 @@ star_setup() {
     fi
 }
 mkdir -p "$STATE" 2>/dev/null
+# the mode service's copies for each driver profile (preun.sh), where nothing else was chosen since
+if [ -f "$STATE/star.files" ]; then
+    while read -r k f; do
+        case "$(cat "$f" 2>/dev/null)" in "$HEAD_NONE"|"$WHEEL_NONE") echo "$k" > "$f" ;; esac
+    done < "$STATE/star.files"
+    rm -f "$STATE/star.files"
+fi
 star_setup
 
 # Whether two files hold the same, by the shell itself: the unit's own cmp has no -s, so a check

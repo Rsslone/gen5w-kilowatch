@@ -156,6 +156,26 @@ public class CoreTest {
         Snapshot s = Decoder.decode(realAc().set("DISPLAY_SOC", 127).set("TARGET_SOC_SLOW", 160), 0);   // 63.5 %, AC limit 80
         ChargePlan p = Stop.plan(s);
         check(p != null && p.acLimit == 60 && p.dcLimit == -1, "stop: AC limit to 60% at 63.5%, DC left alone");
+        {   // the car in the owner's colour: only the paint, its shape kept, how see-through each pixel is kept
+            int w = 200, h = 260, g = 0xFF5A5A5A; int[] car = new int[w * h], mask = new int[w * h];
+            java.util.Arrays.fill(car, g); for (int i = 0; i < w * h / 2; i++) mask[i] = 0xFFFFFFFF;
+            car[0] = 0x802D2D2D; car[w * h - 1] = 0xFF123456;
+            float base = CarPaint.base(car, w);
+            CarPaint.Paint[] five = CarPaint.list("car_top.png"), six = CarPaint.list("car_top_ev6.png"), other = CarPaint.list("car_top_ioniq6.png");
+            int[] matte = car.clone(), light = car.clone(); for (int i = 1; i < w; i++) light[i] = 0xFFA0A0A0; matte = light.clone();
+            CarPaint.paint(car, mask, other[9], base);
+            CarPaint.paint(light, mask, five[2], base); CarPaint.paint(matte, mask, five[3], base);
+            check(Math.abs(base - 0x5A) <= 1 && Math.abs((car[1] >> 16 & 255) - 0x96) <= 3 && Math.abs((car[1] & 255) - 0x22) <= 3 && car[0] >>> 24 == 0x80 && (car[0] >> 16 & 255) < (car[1] >> 16 & 255) * 0.6f
+                && car[w * h - 2] == g && car[w * h - 1] == 0xFF123456, "car colour: paint only, light and shade kept " + base + " " + Integer.toHexString(car[1]));
+            check((light[1] >> 8 & 255) / (float) (light[w + 1] >> 8 & 255) > 1.15f && (matte[1] >> 8 & 255) / (float) (matte[w + 1] >> 8 & 255) < 1.2f && Math.abs((matte[w + 1] >> 8 & 255) - 0x77 * 0.85f) <= 3,
+                "car colour: a matte one has no bright spots " + Integer.toHexString(matte[1]) + " " + Integer.toHexString(matte[w + 1]));
+            check(CarPaint.need(five[6], false) == 1 && CarPaint.need(six[6], false) == 1 && CarPaint.need(six[7], false) > 0.3f && CarPaint.need(five[0], false) == 0 && CarPaint.need(five[7], false) < 0.1f && CarPaint.need(five[1], false) == 0
+                && CarPaint.need(five[1], true) == 1 && CarPaint.need(five[6], true) == 0 && CarPaint.need(five[2], true) == 0, "car colour: the dark ones need a lighter page behind them, and the white ones on a light page a darker one");
+            java.util.Set<String> ids = new java.util.HashSet<String>(); int n = 0;
+            for (CarPaint.Paint[] l : new CarPaint.Paint[][] { five, six, other }) for (int i = 1; i < l.length; i++) { ids.add(l[i].id); n++; }
+            check(ids.size() == n - 1 && n == 27 && five[4] == other[3] && CarPaint.index(other, "ultimate-red") == 9 && CarPaint.index(five, null) == 0 && CarPaint.index(five, "runway-red") == 0 && CarPaint.index(six, "runway-red") == 9
+                && Backup.keeps("settings", "carColor"), "car colour: each car its own; one of another car's is the picture as it comes, and it's in a backup");
+        }
         check(Level.whole(s.soc) == 63 && Level.whole(63f) == 63 && Level.whole(64f) == 64 && Level.whole(99.5f) == 99 && Level.whole(100f) == 100
             && Level.gain(49.5f, 63.5f) == 14 && Level.gain(63f, 63.5f) == 0, "level: 63.5 % reads 63, as in the cluster");
         Changes ch = Changes.between(ChargePlan.fromCar(s), p);
@@ -532,6 +552,8 @@ public class CoreTest {
 
     static void portDoor() {
         check(Decoder.decode(ac().set("BCM_CDM_STATE", 1), 1000).portDoor == 1, "charge port door: 1 open");
+        check(Decoder.door(2, null) == 0 && Decoder.door(1, 255) == 0 && Decoder.door(2, 1) == 0 && Decoder.door(255, 255) == 0, "charge port door: the first source while it says something");
+        check(Decoder.door(255, 1) == 1 && Decoder.door(255, 2) == 1 && Decoder.door(0, 2) == 1 && Decoder.door(null, 1) == 1, "charge port door: an Ioniq 6's, from the second");
         check(Decoder.decode(ac().set("BCM_CDM_STATE", 2), 1000).portDoor == 2, "charge port door: 2 closed");
         check(Decoder.decode(ac().set("BCM_CDM_STATE", 0), 1000).portDoor == 0 && Decoder.decode(ac(), 1000).portDoor == 0,
             "charge port door: anything else, or not read, unknown");
@@ -1064,6 +1086,66 @@ public class CoreTest {
         check(time, "ready by: the limit is reached by then"); check(moves, "ready by: later is more, earlier is less, up to 100 %");
     }
 
+    static Snapshot riding(long t, double km, double kwh, float soc) {
+        Snapshot s = new Snapshot();
+        s.time = t; s.carOn = true; s.odoKm = (float) (1000 + Math.floor(km * 10) / 10); s.soc = soc; s.miles = true;
+        float w = (float) (kwh * 1000);
+        s.driveWh = new float[] { w * 0.7f, w * 0.12f, w * 0.08f, 0, w * 0.1f };
+        s.rangeKm = soc * 4;
+        return s;
+    }
+
+    static void ride() {
+        Ride r = new Ride();
+        check(r.kw() == null && r.per100() == null, "ride: nothing before the first reading");
+        // 40 km at 80 km/h: 16 kWh/100 km for the first half, 24 for the second; the car says 4 km a percent all along
+        long t = at(1, 8, 0); double km = 0, kwh = 0; boolean early = false; float soc = 80, last = Float.NaN; double lowAt = 0; int flips = 0;
+        for (int i = 0; i <= 360; i++) {
+            Snapshot s = riding(t + i * 5000L, km, kwh, soc);
+            r.update(s, soc / 100 * 77.4f);
+            if (km < 24 && !Float.isNaN(r.atRate)) early = true;
+            if (Float.isNaN(last) != Float.isNaN(r.atRate)) { flips++; lowAt = km; }
+            last = r.atRate;
+            double d = 80 / 720.0; km += d; kwh += d * (km < 20 ? 0.16 : 0.24); soc = (float) (80 - kwh / 0.774);
+        }
+        float[] e = r.per100(), k = r.kw();
+        check(Math.abs(e[1] - 16) < 1.7 && Math.abs(e[e.length - 2] - 24) < 2.5, "ride: efficiency over the way: " + e[1] + ", " + e[e.length - 2]);
+        check(k.length == 60 && Math.abs(k[5] - 80 * 0.16 * 0.9) < 1 && Math.abs(k[55] - 80 * 0.24 * 0.9) < 1, "ride: power over the time, without the losses: " + k[5] + ", " + k[55]);
+        check(!early && flips == 1 && lowAt > 24 && Math.abs(last - soc / 100 * 77.4f / 0.24f) < 25 && last < 0.9f * soc * 4, "ride: the range at this rate, once it's clearly less, and it stays: from km " + lowAt + ", " + last + " of " + soc * 4);
+        Ride fine = new Ride(); km = kwh = 0; soc = 80; boolean said = false;
+        for (int i = 0; i <= 400; i++) { fine.update(riding(t + i * 5000L, km, kwh, soc), soc / 100 * 77.4f); said |= !Float.isNaN(fine.atRate); km += 1 / 9.0; kwh += 0.15 / 9; soc = (float) (80 - kwh / 0.774); }
+        check(!said, "ride: using less than the car expects: nothing said");
+        r.update(riding(t + 9000000L, 60, 0.01, 50), 38);
+        check(r.kw() == null && r.per100() == null && Float.isNaN(r.atRate), "ride: the car switched on again starts a new one");
+        Ride few = new Ride(); few.update(riding(t, 0, 0, 80), 60); few.update(riding(t + 100000L, 3.1, 0.6, 79), 60);
+        boolean none = few.per100() == null; few.update(riding(t + 200000L, 3.3, 0.64, 79), 60);
+        check(none && few.per100() != null && few.per100().length == 2, "ride: efficiency only from 2 miles");
+        Ride big = new Ride();
+        for (int i = 0; i < 8000; i++) big.update(riding(t + i * 5000L, i * 0.13, i * 0.025, 50), 38);
+        check(big.kw().length == 60 && Math.abs(big.kw()[30] - 0.025 * 720 * 0.9) < 0.5 && Math.abs(big.per100()[20] - 0.025 / 0.13 * 100) < 1, "ride: eleven hours, still right: " + big.kw()[30] + ", " + big.per100()[20]);
+        Snapshot off = riding(t + 50000000L, 2000, 300, 50); off.carOn = false; big.update(off, 38);
+        check(Float.isNaN(big.atRate), "ride: nothing said with the car off");
+    }
+
+    static void glide() {
+        Glide g = new Glide(2);
+        g.set(new float[] { 5, -3 }, 0, false);
+        check(g.get(0) == 5 && g.get(1) == -3 && !g.step(100), "glide: the first figures are there at once");
+        g.set(new float[] { 45, -3 }, 1000, false);
+        float was = 5; boolean on = true, past = false;
+        for (long t = 1000; t <= 1700; t += 10) { boolean m = g.step(t); on &= m; on &= g.get(0) >= was; past |= g.get(0) > 45; was = g.get(0); }
+        check(on && !past && was == 45 && !g.step(1710) && g.get(1) == -3, "glide: grows all the way, never past it, there in 0.7 s: " + was);
+        g.set(new float[] { -45, 0 }, 2000, false); g.step(2350);
+        check(Math.abs(g.get(0)) < 0.01 && g.minus(1), "glide: half way through nothing at half time: " + g.get(0));
+        g.set(new float[] { -45, 0 }, 2400, false); g.step(2700);
+        check(g.get(0) == -45 && g.minus(0) && !g.minus(1), "glide: the same target again doesn't start it over");
+        g.set(new float[] { 10, 0 }, 3000, false); g.step(3200); float mid = g.get(0);
+        g.set(new float[] { 60, 0 }, 3200, false); g.step(3200);
+        check(g.get(0) == mid, "glide: a new target goes on from where it was");
+        g.step(99999); check(g.get(0) == 60, "glide: a frame long after is at the end");
+        g.set(new float[] { 1, 1 }, 100000, true); check(g.get(0) == 1 && !g.step(100000), "glide: at once when asked");
+    }
+
     static void style() {
         java.util.Random q = new java.util.Random(5);
         double[] a = { 0 }, b = { 0 }, c = { 0 }, e = { 0 };
@@ -1237,6 +1319,9 @@ public class CoreTest {
                 Mem n = new Mem(); Drives f = new Drives(n);
                 f.update(dr(t, true, 500, 4000, 300, 20, 149), "", 0.15f);
                 check(Float.isNaN(f.km()), "drives: joined in the middle with nothing before it: not guessed");
+                check(f.joined(), "drives: joined in the middle, and says so");
+                f.update(dr(t + 30000, true, 500, 0, 0, 0, 149), "", 0.15f);
+                check(!f.joined() && f.km() == 0, "drives: the next one is followed from its start");
                 for (int i = 0; i < 40; i++) f.update(dr(t + 60000 + i * 5000L, i < 20, 500, 0, i / 5, 0, 149), "", 0.15f);
                 check(f.history().isEmpty() && n.read(Drives.OPEN) == null, "drives: switched on without driving isn't a drive");
                 n.write(Drives.LOG, "garbage\n1,2,3\n" + m.read(Drives.LOG));
@@ -2122,6 +2207,8 @@ public class CoreTest {
         energyNow();
         drives(); batteryTotal();
         style();
+        glide();
+        ride();
         java.util.List<String> set = java.util.Arrays.asList(Signals.SETTERS);
         check(set.contains("setVCMSCurrent") && !set.contains("setOBCCurrent"), "current: the command the car's EV app uses on these cars");
         added();

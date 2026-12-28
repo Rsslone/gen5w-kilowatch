@@ -2,7 +2,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.nemesis.kilowatch"
     android:versionCode="1"
-    android:versionName="0.2.1">
+    android:versionName="0.2.2">
   <uses-sdk android:minSdkVersion="19" android:targetSdkVersion="19" />
   <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
   <!-- remote viewing (a page on the home network) and Home Assistant (MQTT); both off by default -->
@@ -47,9 +47,17 @@
         <action android:name="com.nemesis.kilowatch.action.PRECONDITION" />
         <action android:name="com.nemesis.kilowatch.action.CHARGE_PORT" />
         <action android:name="com.nemesis.kilowatch.action.OPEN" />
+        <action android:name="com.nemesis.kilowatch.action.OPEN_ENERGY" />
         <!-- for other apps' routines, with the same checks (docs/integration.md) -->
         <action android:name="com.nemesis.kilowatch.action.FULL_CHARGE" />
         <action android:name="com.nemesis.kilowatch.action.SKIP_TONIGHT" />
+      </intent-filter>
+    </receiver>
+    <!-- a held ★ key: the car's button settings (0) would open and reset it; ccNC Home (1000) goes first -->
+    <receiver android:name=".StarKey$Held" android:exported="true">
+      <intent-filter android:priority="900">
+        <action android:name="com.mobis.intent.action.CUSTOM_SHORTCUT" />
+        <action android:name="com.mobis.intent.action.SWRC_CUSTOM_SHORTCUT" />
       </intent-filter>
     </receiver>
     <receiver android:name=".Monitor$Boot" android:exported="true">

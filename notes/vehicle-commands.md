@@ -364,7 +364,7 @@ the button's: "allow changes" on, and Park read at the moment of the press. No n
 Kilowatch can point the head unit's ★ key at itself (`IModeManager.setCustomKey`, the call the
 car's own button settings make; `persist.sys.key.custom`) and, through the NEMESIS package's
 root service (`package/svc/star-wheel.sh`, on the app's request), the wheel's
-(`persist.sys.key.swrccustom`, which only root can set). That changes only what action a key press broadcasts; nothing is
+(`persist.sys.key.swrccustom`; since 0.2.2 through the mode service's `setKey(5, action)`, no caller check). That changes only what action a key press broadcasts; nothing is
 sent on the car's network. A press then runs the Precondition toggle, with its usual checks.
 
 ## Not called
@@ -396,6 +396,13 @@ First car (#36, 2026-12-21): `requestChargeLockDoor(false)` from the button and 
 - **Its state.** The same code reads the door's state (`onCDMChanged`'s open/close state) as 2 LOCK (closed),
   1 UNLOCK (open), anything else unknown, and takes the command as done when the state reaches the target and
   the warning (`CDM_HS_WarnMsg`) is 1. An owner's car showed exactly that on open (#36): 2 -> 1, warning 1.
+- **Two sources for the state (2026-12-28).** An owner's Ioniq 6 opened but never closed: the first source read 255 (never filled) in all 1,677 readings
+  of an owner's log that fits an Ioniq 6, so the door never read open and close wasn't offered. The service has a second one, `onSBCMChanged(type, state, warning)` (0x26,
+  `RES_CDM_OpnClsState_SBCM`), and the telematics app puts either into the same "charge port" value. Kilowatch now does too (`Decoder.door`). The Ioniq 6 closes its door by motor
+  (its manual: the Close button). TO CHECK on one: that the second is filled there (`BCM_SBCM_STATE`), and that close works.
+- **An EV6 (2026-12-28).** HMG-API's test on a US EV6 (260507, 2026-10-31) had the same call open and close the door. An EV6 owner's report: open did nothing, at a charger.
+  Not known why: which firmware, how it was pressed, whether the doors were locked. Hyundai's and Kia's manuals for other cars say the door doesn't open while the doors are locked; the
+  EV6's doesn't say. So with no change reported the message now asks to unlock and try again, and a change later than the 4 s it waits is logged ("... s after").
 - **The car's own checks.** The remote command only checks the car's power state. The door module has its
   own safety (the warning message).
 - **Kilowatch's checks.** On the owner's tap only, with "Let Kilowatch change charge settings" on, in Park
@@ -496,3 +503,12 @@ Reviewed and built on the owner's OK (`CarPower`, `CarWriter.utility`, same shee
   two taps within 5 s; never from a routine, the star key, a place, the phone page, the server or Home Assistant.
 - Preconditioning isn't offered in it (`Precondition.blocked`), and READY going out ends one that's running, as before.
 - TO CHECK on a car: how `EV_RDY` reads in it, as the drive log and the Charging page's words go by it.
+
+## getRealSchedInfo: when the car expects to charge (read only, 2026-12-28)
+
+Found by Rsslone (#81) on an EV6, checked here against the Ioniq 5 US 260903's code (`HEVManager$RealSchedChgIndex`, the values
+`HEVService` stores, and the EV app's `RealSchedData`): start day 0, hour 1, minute **5**; end day 3, hour 4, minute **2**. Real
+minutes, not steps of ten; day 7, hour 31 and minute 63 mean none. `HEVService` compares slots 2 and 5 the other way round before
+storing them: a slip there, it stores them right. Kilowatch only logs it. It's the charge the car expects, which can end before the
+hours set, so it doesn't show whether hours sent were taken: `getLastEconomicChargeTime` does. That EV6 gives the weekend's hours
+back as zeros (`Changes.offPeakSaid`), and once left hours sent just as AC charging began.

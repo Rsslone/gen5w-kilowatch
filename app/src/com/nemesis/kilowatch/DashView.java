@@ -195,6 +195,7 @@ final class DashView extends View {
     DashView(Context c) {
         super(c);
         useHardware(c.getSharedPreferences("settings", Context.MODE_PRIVATE).getBoolean("hwDraw", true));
+        energyView = Math.max(0, Math.min(2, c.getSharedPreferences("settings", Context.MODE_PRIVATE).getInt("energyView", 0)));
         pixelMode = c.getSharedPreferences("settings", Context.MODE_PRIVATE).getBoolean("pixelMode", false);
         restyle();
     }
@@ -1632,17 +1633,61 @@ final class DashView extends View {
 
     static String carShown;   // the preview's choice
 
+    private int carColor;   // the colour carImg is in (CarPaint)
+    private com.nemesis.kilowatch.core.CarPaint.Paint[] paints() { return com.nemesis.kilowatch.core.CarPaint.list(carFile()); }
+
     private void carImage() {
+        int want = com.nemesis.kilowatch.core.CarPaint.index(paints(), prefs().getString("carColor", null));
+        if (want != carColor) { carImg = null; carTried = false; }
         if (carImg == null && !carTried) {
-            carTried = true;
+            carTried = true; carColor = want;
             String file = carFile();
             boolean six = file.endsWith("ioniq6.png");   // its port sits further forward
             portX = six ? 1230 : 1290; portY = six ? 267 : 263;
             try {
                 java.io.InputStream in = getContext().getAssets().open(file);
                 try { carImg = android.graphics.BitmapFactory.decodeStream(in); } finally { in.close(); }
-            } catch (Exception ignored) { }
+                if (want > 0) carImg = painted(carImg, file.replace("car_top", "paint"), want);
+            } catch (Exception ignored) { }   // the paint only: grey, as it comes
         }
+    }
+
+    private final RadialGradient[] stages = new RadialGradient[2];
+
+    /**
+     * The page a little lighter behind a dark car, or darker behind a light one on a light theme, as much as the paint needs; none for the colours that
+     * stand out by themselves; rail: where the rail ends, as the canvas is now (Nick, 2026-12-28). Even behind the whole car and fading out far past it: a backdrop, not a glow around the car.
+     */
+    private void stage(float l, float t, float w, float rail) {
+        boolean light = com.nemesis.kilowatch.core.Skin.light();
+        com.nemesis.kilowatch.core.CarPaint.Paint[] list = paints();
+        float need = com.nemesis.kilowatch.core.CarPaint.need(list[com.nemesis.kilowatch.core.CarPaint.index(list, prefs().getString("carColor", null))], light);
+        if (need <= 0 || words != null) return;
+        int k = light ? 1 : 0;
+        if (stages[k] == null) {
+            int color = light ? 0x24323E : 0x9DB0C0, n = 12; int[] a = new int[n + 1]; float[] at = new float[n + 1];
+            for (int i = 0; i <= n; i++) { at[i] = i / (float) n; float x = Math.max(0, (at[i] - 0.3f) / 0.7f), f = 1 - x * x * (3 - 2 * x); a[i] = tint(color, Math.round((light ? 0x2C : 0x37) * f)); }
+            stages[k] = new RadialGradient(0, 0, 100, a, at, Shader.TileMode.CLAMP);
+        }
+        c.save();
+        if (!framed) c.clipRect(rail, 0, lw, H);
+        c.translate(l + w * 0.479f, t + w * 0.228f); c.scale(w * 0.0086f, w * 0.0052f);   // the body's middle in the pictures
+        p.setStyle(Paint.Style.FILL); p.setColor(0xFF000000); p.setAlpha(Math.round(255 * need)); p.setShader(stages[k]);
+        c.drawCircle(0, 0, 100, p);
+        p.setShader(null); p.setAlpha(255); c.restore();
+    }
+
+    /** the picture with its paint in the owner's colour; done once, when it's opened or the colour changes */
+    private Bitmap painted(Bitmap car, String mask, int color) throws java.io.IOException {
+        java.io.InputStream in = getContext().getAssets().open(mask);
+        Bitmap m;
+        try { m = android.graphics.BitmapFactory.decodeStream(in); } finally { in.close(); }
+        int w = car.getWidth(), h = car.getHeight();
+        if (m == null || m.getWidth() != w || m.getHeight() != h) return car;
+        int[] a = new int[w * h], b = new int[w * h];
+        car.getPixels(a, 0, w, 0, 0, w, h); m.getPixels(b, 0, w, 0, 0, w, h);
+        com.nemesis.kilowatch.core.CarPaint.paint(a, b, paints()[color], com.nemesis.kilowatch.core.CarPaint.base(a, w));
+        return Bitmap.createBitmap(a, w, h, Bitmap.Config.ARGB_8888);
     }
 
     /** the top-down car (front to the left) with the battery lit inside the floor */
@@ -1658,6 +1703,7 @@ final class DashView extends View {
         float[][] rings = { { 400, 66, 0x30 }, { 320, 52, 0x55 }, { 230, 36, 0x75 } };
         for (float[] g : rings) { p.setColor(tint(A, (int) g[2])); r.set(992 - g[0], 560 - g[1], 992 + g[0], 560 + g[1]); c.drawOval(r, p); }
         p.setStyle(Paint.Style.FILL);
+        stage(CAR_L, CAR_T, 760, 0);
         // the car: the maintainer's licensed renders (carFile, app/assets/NOTICE.md), front to the left, darkened
         carImage();
         if (carImg != null) {
@@ -1849,40 +1895,56 @@ final class DashView extends View {
     private final PathMeasure[] along = new PathMeasure[4];
     private final Shader[] ribbonShade = new Shader[4];
     private final boolean[] ribbonBack = new boolean[4];
-    // the last ten minutes, made once per reading: the chart's line and fill
+    // what a new reading glides to instead of jumping: each ribbon's thickness (minus on regen), how far each is there at all, the battery's green
+    final com.nemesis.kilowatch.core.Glide flow = new com.nemesis.kilowatch.core.Glide(9);
+    // and the chart's top and bottom in kW, and its newest point
+    final com.nemesis.kilowatch.core.Glide axis = new com.nemesis.kilowatch.core.Glide(3);
+    // the last ten minutes, made once per reading, and per frame while it glides: the chart's line and fill
+    private float[] chartX, chartKw;
+    // and beside each name its own last ten minutes, on its own scale (gone in the clean-up of 2026-12-26, missed and back: Nick, 2026-12-28)
+    private final Path[] trend = new Path[4];
+    private final float[] trendLo = new float[4], trendHi = new float[4];
+    private boolean trendSet;
+    private int chartPeak;
     private Path curve = new Path(), under = new Path();
-    private Shader curveShade, underShade;
+    private Shader overShade, underShade;
+    private static final int OUT = 0xFF48C4E8;   // energy out; back in is GREEN
+    /** what the chart shows: 0 the last ten minutes, 1 this drive, 2 its efficiency; a tap on it goes on to the next */
+    static int energyView;
+    private int chartView = -1;
+    private float usualLine = Float.NaN;      // on the efficiency chart, in its unit
     private float curveAvg, curveX, curveY, peakX, peakY, peakKw;
     private final float[] dot = new float[2];
     private Snapshot flowOf, chartOf;         // the reading the paths were made for
     private float flowE = -1, chartE = -1;
     final float[] dotAt = new float[4], dotSpeed = new float[4];   // the lights on each ribbon: where, and how fast
     private long flowAt;
-    private int[] chartScale = { 2, 0 };
     private boolean chartAny;
 
     /** one ribbon with its lights, or a thin line when nothing runs */
-    private void stream(int i, boolean on, float[] w, float dt) {
-        if (on) {
-            p.setColor(0xFF000000); p.setShader(ribbonShade[i]); c.drawPath(ribbon[i], p); p.setShader(null);
+    private void stream(int i, float[] w, float dt) {
+        float there = flow.get(4 + i);
+        if (there > 0) {
+            p.setColor(0xFF000000); p.setAlpha(Math.round(255 * there)); p.setShader(ribbonShade[i]); c.drawPath(ribbon[i], p); p.setShader(null); p.setAlpha(255);
             flowing = true;
             // lights along it: more power, faster; towards the battery on regen
             // they move on from where they are: taken from the clock at the speed of the moment, every
             // new reading made them jump. The speed itself eases, through standstill when it turns round
-            float len = along[i].getLength(), kw = Math.abs(w[i]) / 1000f;
-            float speed = Math.min(1.5f, 0.1f + 0.32f * (float) Math.sqrt(kw)) * (ribbonBack[i] ? -1 : 1);   // times along it a second
+            float len = along[i].getLength(), kw = w == null ? 0 : Math.abs(w[i]) / 1000f;
+            float speed = Math.min(0.75f, 0.05f + 0.16f * (float) Math.sqrt(kw)) * (w != null && w[i] < 0 ? -1 : 1);   // times along it a second
             dotSpeed[i] += (speed - dotSpeed[i]) * Math.min(1, dt * 4);
             dotAt[i] = ((dotAt[i] + dotSpeed[i] * dt) % 1 + 1) % 1;
             int color = ribbonBack[i] ? GREEN : USE[i];
-            for (int k = 0; k < 5; k++) {
-                float f = (dotAt[i] + k / 5f) % 1f;
+            for (int k = 0; k < 2; k++) {   // two, at half the speed: five were too busy (Nick, 2026-12-28)
+                float f = (dotAt[i] + k / 2f) % 1f;
                 along[i].getPosTan(f * len, dot, null);
-                int a = (int) (255 * Math.min(1, Math.min(f, 1 - f) * 7));
+                int a = (int) (255 * there * Math.min(1, Math.min(f, 1 - f) * 7));
                 p.setColor(tint(color, a / 3)); c.drawCircle(dot[0], dot[1], 7, p);
                 p.setColor(tint(0xFFFFFFFF, a * 9 / 10)); c.drawCircle(dot[0], dot[1], 2.6f, p);
             }
-        } else {
-            p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(1.5f); p.setColor(LINE); c.drawPath(middle[i], p); p.setStyle(Paint.Style.FILL);
+        }
+        if (there < 1) {
+            p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(1.5f); p.setColor(tint(LINE, Math.round(255 * (1 - there)))); c.drawPath(middle[i], p); p.setStyle(Paint.Style.FILL);
         }
     }
 
@@ -1892,10 +1954,16 @@ final class DashView extends View {
      */
     private void energy(Snapshot s) {
         float[] w = com.nemesis.kilowatch.core.Power.now(s), wh = s.driveWh;
-        float key = E + 10000, l = 44, R = 1876 + E, L = 1420 + E, x1 = (roomy ? 748 : 690) + E / 2, top = low(520), bottom = low(616);
+        float key = E + 10000, l = 44, R = 1876 + E, L = 1420 + E, x1 = (roomy ? 748 : 690) + E / 2, top = low(520), bottom = low(616) + (roomy ? 0 : 34);
         flowing = false;
-        if (chartOf != s || chartE != key) { history(s, l, R - 8, top, bottom); chartOf = s; chartE = key; }
-        boolean back = w != null && s.usingW() < 0;
+        long now = SystemClock.uptimeMillis();
+        boolean back = w != null && s.usingW() < 0, fresh = !animations || now - flowAt > 3000;   // the page just opened: as it is, at once
+        boolean anew = chartOf != s, read = anew || chartView != energyView;
+        if (read) { history(s, now, fresh || chartView != energyView); chartOf = s; chartView = energyView; }
+        if (axis.step(now)) { read = true; flowing = true; }   // still gliding: the next frame soon, whatever else stands still
+        float a = x1 + (roomy ? 452 : 436), b = x1 + (roomy ? 634 : 598), tl = x1 + (roomy ? 268 : 252), tr = a - 82;
+        if (anew || chartE != key) trends(s, tl, tr, fresh);
+        if (read || chartE != key) { chartPaths(l, R - 8, top, bottom); chartE = key; }
 
         // left: what it uses now, over the car
         text(w == null ? "Energy" : back ? "Going back in" : "Using now", l, 112, 42, TEXT, medium, Paint.Align.LEFT);
@@ -1905,77 +1973,112 @@ final class DashView extends View {
         } else text("Shows while the car is on", l, 154, 28, DIM, regular, Paint.Align.LEFT);
         final float k = 0.84f, cx = l - 6, cy = roomy ? 238 : 258;   // the car as on the page of its own, moved and smaller
         carImage();
-        long now = SystemClock.uptimeMillis();
+        if (flowOf != s) flows(w, back, now, fresh);
+        boolean moved = flowOf != s;
+        flowOf = s;
+        if (flow.step(now)) moved = flowing = true;
         boolean charging = s.state == Snapshot.State.AC || s.state == Snapshot.State.DC, v2l = s.state == Snapshot.State.V2L;
         c.save(); c.translate(cx - 122 * k, cy - 205 * k); c.scale(k, k);
+        stage(122, 205, 520, 122 - cx / k);   // the page starts at the rail
         if (carImg != null) { r.set(122, 205, 642, 472.5f); p.setColor(0xFFFFFFFF); p.setFilterBitmap(true); c.drawBitmap(carImg, null, r, p); }
-        cells(s, 241, PACK_T, 266.5f, 58.8f, 4.1f, charging || v2l ? unthemed(accent(s)) : back ? GREEN : unthemed(CYAN), now, charging, v2l);
+        cells(s, 241, PACK_T, 266.5f, 58.8f, 4.1f, charging || v2l ? unthemed(accent(s)) : mix(unthemed(CYAN), GREEN, flow.get(8)), now, charging, v2l);
         c.restore();
 
         // the middle: the four, now and this drive
-        if (flowOf != s || flowE != key) { ribbons(w, cx + (PACK_R - 4 - 122) * k, x1 + 28, 28, cy + ((PACK_T + PACK_B) / 2 - 205) * k); flowOf = s; flowE = key; }
-        float dt = Math.min(100, now - flowAt) / 1000f, x = x1 + 28, a = x1 + (roomy ? 420 : 390), b = x1 + (roomy ? 600 : 560);
+        if (moved || flowE != key) { ribbons(cx + (PACK_R - 4 - 122) * k, x1 + 28, 28, cy + ((PACK_T + PACK_B) / 2 - 205) * k); flowE = key; }
+        float dt = Math.min(100, now - flowAt) / 1000f, x = x1 + 28;
         flowAt = now;
-        text("Now", a, 88, 28, DIM, regular, Paint.Align.RIGHT);
-        text("This drive", b, 88, 28, DIM, regular, Paint.Align.RIGHT);
+        text("Now, kW", a, 88, 28, DIM, regular, Paint.Align.RIGHT);
+        text("Drive, kWh", b, 88, 28, DIM, regular, Paint.Align.RIGHT);
         for (int i = 0; i < 4; i++) {
             boolean on = w != null && Math.abs(w[i]) >= 10;
             float y = rowY(i);
-            stream(i, on, w, dt);
-            int color = !on ? GREY : ribbonBack[i] ? GREEN : USE[i];
+            float there = flow.get(4 + i);
+            boolean in = on && w[i] < 0;   // the words and numbers are the reading's, at once
+            stream(i, w, dt);
+            int color = mix(GREY, ribbonBack[i] ? GREEN : USE[i], there);
             p.setColor(0xFF111B24); c.drawCircle(x, y, 28, p);
-            p.setColor(tint(color, on ? 0x2C : 0x14)); c.drawCircle(x, y, 28, p);
-            p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(2); p.setColor(tint(color, on ? 0xFF : 0x66)); c.drawCircle(x, y, 28, p);
-            useIcon(i, x, y, on ? TEXT : GREY);
-            text(i == 0 && ribbonBack[0] && on ? "Regen" : com.nemesis.kilowatch.core.Power.NAMES[i], x + 56, y + 10, 28, TEXT, regular, Paint.Align.LEFT);
+            p.setColor(tint(color, Math.round(0x14 + 0x18 * there))); c.drawCircle(x, y, 28, p);
+            p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(2); p.setColor(tint(color, Math.round(0x66 + 0x99 * there))); c.drawCircle(x, y, 28, p);
+            useIcon(i, x, y, mix(GREY, TEXT, there));
+            if (trend[i] != null) {
+                p.setStyle(Paint.Style.STROKE); p.setStrokeCap(Paint.Cap.ROUND); p.setStrokeJoin(Paint.Join.ROUND);
+                p.setStrokeWidth(7); p.setColor(tint(USE[i], 0x22)); c.drawPath(trend[i], p);
+                p.setStrokeWidth(2.4f); p.setColor(tint(USE[i], on ? 0xFF : 0x99)); c.drawPath(trend[i], p);
+                p.setStyle(Paint.Style.FILL);
+            }
+            boolean idle = !on && (wh == null || Math.abs(wh[i]) < 5);   // nothing now and nothing all drive: the row stands back
+            text(i == 0 && in ? "Regen" : com.nemesis.kilowatch.core.Power.NAMES[i], x + 56, y + 10, 28, idle ? DIM : TEXT, regular, Paint.Align.LEFT);
             // the motors come in whole kW, the rest finer
-            text(w == null ? Format.DASH : Format.num(Math.abs(w[i]) / 1000f, i == 0 || !on ? 0 : 1) + " kW", a, y + 10, 28, on ? ribbonBack[i] ? GREEN : TEXT : GREY, medium, Paint.Align.RIGHT);
-            text(wh == null ? Format.DASH : (wh[i] < 0 ? "\u2212" : "") + Format.num(Math.abs(wh[i]) / 1000f, 2) + " kWh", b, y + 10, 28, DIM, regular, Paint.Align.RIGHT);
+            text(w == null ? Format.DASH : on ? Format.num(Math.abs(w[i]) / 1000f, i == 0 ? 0 : 1) : "0", a, y + 11, 32, in ? GREEN : on ? TEXT : GREY, medium, Paint.Align.RIGHT);
+            text(wh == null ? Format.DASH : idle ? "0" : (wh[i] < 0 ? "\u2212" : "") + Format.num(Math.abs(wh[i]) / 1000f, 2), b, y + 11, 32, idle ? GREY : DIM, regular, Paint.Align.RIGHT);
             if (i < 3) hair(x + 56, b, y + (roomy ? 43 : 48));
         }
         if (wh != null) {   // so that the column adds up to the total
             float y = rowY(3) + (roomy ? 52 : 58);
-            text(com.nemesis.kilowatch.core.Power.NAMES[4], x + 56, y + 8, 26, DIM, regular, Paint.Align.LEFT);
-            text(Format.num(wh[4] / 1000f, 2) + " kWh", b, y + 8, 28, DIM, regular, Paint.Align.RIGHT);
+            text(com.nemesis.kilowatch.core.Power.NAMES[4], x + 56, y + 8, 28, DIM, regular, Paint.Align.LEFT);
+            text(Format.num(wh[4] / 1000f, 2), b, y + 9, 32, DIM, regular, Paint.Align.RIGHT);
         }
 
         // right: this drive, a number over a short list
         float total = wh == null ? Float.NaN : com.nemesis.kilowatch.core.Power.total(wh), km = Monitor.drives == null ? Float.NaN : Monitor.drives.km();
-        boolean far = wh != null && !Float.isNaN(km);
-        text("This drive" + (far ? " \u00b7 " + Format.num(s.miles ? km / 1.609344f : km, 1) + " " + Format.unit(s) : ""), R, 112, 28, DIM, regular, Paint.Align.RIGHT);
-        float uw = wh == null ? 0 : text("kWh", R, 226, 42, DIM, regular, Paint.Align.RIGHT);
-        text(wh == null ? "" : (total < -50 ? "\u2212" : "") + Format.num(Math.abs(total) / 1000f, 1), R - uw - 12, 226, 120, TEXT, light, Paint.Align.RIGHT);
+        boolean far = wh != null && !Float.isNaN(km), known = far && km >= com.nemesis.kilowatch.core.Ride.ENOUGH_KM && total > 100;   // until then what it used
+        String[] big = known ? halves(Format.efficiency(s, km, total / 1000f)) : new String[] { wh == null ? "" : (total < -50 ? "\u2212" : "") + Format.num(Math.abs(total) / 1000f, 1), "kWh" };
+        text("This drive", R, 112, 42, TEXT, medium, Paint.Align.RIGHT);
+        float uw = wh == null ? 0 : text(big[1], R, 226, big[1].length() > 6 ? 28 : 42, DIM, regular, Paint.Align.RIGHT);   // kWh/100 km would run into the table
+        text(big[0], R - uw - 12, 226, 120, TEXT, light, Paint.Align.RIGHT);
         float y = 288, step = roomy ? 54 : 60;
-        if (far && km >= 1.6f && total > 100) {   // under a mile says nothing yet
-            float[] usual = usualKm();
-            int pc = usual == null ? UNKNOWN : Math.round((total / 1000f / km / (usual[1] / usual[0]) - 1) * 100);
-            String eff = Format.efficiency(s, km, total / 1000f);
-            text("Efficiency", L, y, 28, DIM, regular, Paint.Align.LEFT);
-            float ew = text(eff, R, y, 28, tone(pc), medium, Paint.Align.RIGHT);
-            if (pc != UNKNOWN && Math.abs(pc) >= 8) markEff(s, R - ew - 28, y - 10, pc);
+        float[] usual = usualKm();
+        if (known && usual != null) {
+            int pc = Math.round((total / 1000f / km / (usual[1] / usual[0]) - 1) * 100);
+            text("Your usual " + halves(Format.efficiency(s, usual[0], usual[1]))[0], L, y, 28, DIM, regular, Paint.Align.LEFT);
+            float ew = text(Math.abs(pc) < 8 ? "About the same" : Math.abs(pc) + "% " + (pc > 0 ? "worse" : "better"), R, y, 28, tone(pc), medium, Paint.Align.RIGHT);
+            if (Math.abs(pc) >= 8) markEff(s, R - ew - 28, y - 10, pc);
             hair(L, R, y + 19); y += step;
         }
         float got = wh == null || Monitor.drives == null ? Float.NaN : Monitor.drives.regen();
-        if (!Float.isNaN(got)) { line4("Recovered", "+" + Format.num(got / 1000f, 2) + " kWh", L, R, y); y += step; }
-        String cost = climateCost(s);
-        if (!cost.isEmpty()) { line4("Climate used", cost, L, R, y); y += step; }
-        float left = com.nemesis.kilowatch.core.Energy.kwh(s.soc, capKwh());
-        if (!Float.isNaN(left)) line4("In the battery", "\u2248 " + Format.num(left, 1) + " kWh", L, R, y, false);
+        boolean range = !Float.isNaN(s.rangeKm) && !charging;
+        if (far) { line4("Driven", Format.num(s.miles ? km / 1.609344f : km, 1) + " " + Format.unit(s) + (known ? " \u00b7 " + Format.num(total / 1000f, 1) + " kWh" : ""), L, R, y, range || !Float.isNaN(got)); y += step; }
+        if (!Float.isNaN(got)) { line4("Recovered", "+" + Format.num(got / 1000f, 2) + " kWh", L, R, y, range); y += step; }
+        if (range) {   // the car's own; ours only when it's clearly shorter (Nick, 2026-12-28)
+            float less = Monitor.ride.atRate;
+            text("Range", L, y, 28, DIM, regular, Paint.Align.LEFT);
+            text(Format.dist(s, s.rangeKm) + " " + Format.unit(s) + (Float.isNaN(less) ? "" : " \u00b7 " + Format.dist(s, less) + " at this rate"), R, y, 28, Float.isNaN(less) ? TEXT : AMBER, medium, Paint.Align.RIGHT);
+        } else y -= step;
+        // just installed, or the head unit restarted: say why there's no distance (an owner's photo, 2026-12-27)
+        if (wh != null && !far && Monitor.drives != null && Monitor.drives.joined())
+            wrap("Started mid-drive: distance and efficiency from the next drive.", L, y + 52, R - L, 26, DIM);
 
-        // the last ten minutes, on the wallpaper
-        text("Last 10 minutes", l, low(500), 28, DIM, regular, Paint.Align.LEFT);
-        float zero = top + (bottom - top) * chartScale[0] / (chartScale[0] - chartScale[1]);
-        if (!chartAny) { text("Fills in while the car is on", (l + R) / 2, low(578), 28, DIM, regular, Paint.Align.CENTER); return; }
+        // the chart, on the wallpaper; all of it is its button (in halves: one that wide is taken for a sheet's shade)
+        Runnable next = new Runnable() { public void run() { energyView = (energyView + 1) % 3; getContext().getSharedPreferences("settings", Context.MODE_PRIVATE).edit().putInt("energyView", energyView).apply(); invalidate(); } };
+        hit(l, low(474), (l + R) / 2, bottom + 14, next); hit((l + R) / 2, low(474), R, bottom + 14, next);
+        float tw = text(energyView == 0 ? "Last 10 minutes" : energyView == 1 ? "This drive" : s.miles ? "mi/kWh, this drive" : "kWh/100 km, this drive", l, low(500), 28, DIM, regular, Paint.Align.LEFT);
+        for (int i = 0; i < 3; i++) { p.setStyle(Paint.Style.FILL); p.setColor(i == energyView ? CYAN : 0xFF5A6872); c.drawCircle(l + tw + 26 + 20 * i, low(491), i == energyView ? 6 : 5, p); }
+        if (!chartAny) { text(energyView == 0 ? "Fills in while the car is on" : "Fills in as you drive", (l + R) / 2, low(578), 28, DIM, regular, Paint.Align.CENTER); return; }
+        float zero = top + (bottom - top) * axis.get(0) / (axis.get(0) - axis.get(1));
         hair(l, R - 8, zero);
-        text("Average " + Format.num(curveAvg, curveAvg < 10 ? 1 : 0) + " kW" + (peakKw >= 5 ? " \u00b7 peak " + Format.num(peakKw, 0) : ""), R, low(500), 28, DIM, regular, Paint.Align.RIGHT);
-        c.save(); c.clipRect(l, top - 10, R + 6, bottom + 10);
-        p.setColor(0xFF000000); p.setShader(underShade); c.drawPath(under, p);
+        text(energyView == 2 ? Float.isNaN(usualLine) ? "" : "Dotted line: your usual " + Format.num(usualLine, 1)
+            : "Average " + Format.num(curveAvg, curveAvg < 10 ? 1 : 0) + " kW" + (peakKw >= 5 ? " \u00b7 peak " + Format.num(peakKw, 0) : ""), R, low(500), 28, DIM, regular, Paint.Align.RIGHT);
+        if (energyView == 2 && !Float.isNaN(usualLine)) {
+            float uy = zero - (zero - top) * usualLine / axis.get(0);
+            p.setStyle(Paint.Style.FILL); p.setColor(DIM);
+            for (float ux = l; ux < R - 10; ux += 14) c.drawRect(ux, uy - 1, ux + 5, uy + 1, p);
+        }
+        half(l, R, top - 10, zero, true);
+        if (axis.get(1) < 0) half(l, R, zero, bottom + 10, false);
+        end(curveX, curveY, 6, axis.get(2) < 0 ? GREEN : OUT);
+        if (energyView < 2 && peakKw >= 5 && peakX < R - 68) end(peakX, peakY, 4, OUT);
+    }
+
+    /** the chart above its line (energy out) or below it (back in), each in its colour (Nick, 2026-12-28: a gradient along it meant nothing) */
+    private void half(float l, float R, float t, float b, boolean over) {
+        c.save(); c.clipRect(l, t, R + 6, b);
+        p.setStyle(Paint.Style.FILL); p.setColor(0xFF000000); p.setShader(over ? overShade : underShade); c.drawPath(under, p); p.setShader(null);
         p.setStyle(Paint.Style.STROKE); p.setStrokeCap(Paint.Cap.ROUND); p.setStrokeJoin(Paint.Join.ROUND);
-        p.setShader(curveShade); p.setStrokeWidth(12); p.setAlpha(0x26); c.drawPath(curve, p);
-        p.setStrokeWidth(3.4f); p.setAlpha(0xFF); c.drawPath(curve, p);
-        p.setShader(null); p.setStyle(Paint.Style.FILL); c.restore();
-        end(curveX, curveY, 6, GLOW[2]);
-        if (peakKw >= 5 && peakX < R - 68) end(peakX, peakY, 4, GLOW[1]);
+        int color = over ? OUT : GREEN;
+        p.setStrokeWidth(12); p.setColor(tint(color, 0x26)); c.drawPath(curve, p);
+        p.setStrokeWidth(3.4f); p.setColor(color); c.drawPath(curve, p);
+        p.setStyle(Paint.Style.FILL); c.restore();
     }
 
     /** a row of a short list, closer together than item's */
@@ -2009,15 +2112,35 @@ final class DashView extends View {
     }
 
     /**
+     * how thick each ribbon is to be: its share of the power, not the power, so it's the share that glides. With its sign, so that the drivetrain's
+     * narrows to nothing and comes back in green; the kW gliding through nothing would have made the other three swell on the way.
+     */
+    private void flows(float[] w, boolean back, long now, boolean fresh) {
+        float sum = 0;
+        if (w != null) for (float x : w) sum += Math.abs(x);
+        float[] to = new float[9];
+        for (int i = 0; i < 4; i++) if (w != null && Math.abs(w[i]) >= 10) { to[i] = Math.max(3, 62 * Math.abs(w[i]) / sum) * (w[i] < 0 ? -1 : 1); to[4 + i] = 1; }
+        to[8] = back ? 1 : 0;
+        flow.set(to, now, fresh);
+    }
+
+    /** a colour part of the way from a to b, both opaque */
+    static int mix(int a, int b, float k) {
+        if (k <= 0) return a;
+        if (k >= 1) return b;
+        int o = 0xFF;
+        for (int n = 16; n >= 0; n -= 8) { int x = a >> n & 255; o = o << 8 | Math.round(x + ((b >> n & 255) - x) * k); }
+        return o;
+    }
+
+    /**
      * from the battery (x0, around mid) to the icons (in a column at ix, ir in radius): each ribbon opens out into a collar around
      * its icon and closes behind it (Nick, 2026-12-26: it used to stop flat against it)
      */
-    private void ribbons(float[] w, float x0, float ix, float ir, float mid) {
-        float sum = 0;
-        if (w != null) for (float x : w) sum += Math.abs(x);
+    private void ribbons(float x0, float ix, float ir, float mid) {
         float[] th = new float[4];
         float used = 0;
-        for (int i = 0; i < 4; i++) { th[i] = sum <= 0 ? 3 : Math.max(3, 62 * Math.abs(w[i]) / sum); used += th[i]; }
+        for (int i = 0; i < 4; i++) { th[i] = Math.max(3, Math.abs(flow.get(i))); used += th[i]; }
         float ro = ir + 6, x1 = ix - ro * 1.9f, gap = 9, y = mid - (used + 3 * gap) / 2, m = (x0 + x1) / 2 + 20;
         for (int i = 0; i < 4; i++) {
             float a = y, b = y + th[i], cy = rowY(i), half = th[i] / 2;
@@ -2040,7 +2163,7 @@ final class DashView extends View {
             middle[i] = new Path();
             middle[i].moveTo(x0, (a + b) / 2); middle[i].cubicTo(m, (a + b) / 2, m, cy, x1, cy); middle[i].lineTo(ix - ir, cy);
             along[i] = new PathMeasure(middle[i], false);
-            ribbonBack[i] = w != null && w[i] < 0;
+            ribbonBack[i] = flow.minus(i);
             int color = ribbonBack[i] ? GREEN : USE[i];
             ribbonShade[i] = new LinearGradient(x0, 0, ix, 0, tint(color, 0x58), tint(color, 0xD0), Shader.TileMode.CLAMP);
         }
@@ -2193,33 +2316,83 @@ final class DashView extends View {
         return l + (end - l) * Math.max(0, Math.min(1, (kmPerKwh / 1.609344f - 1) / 5));
     }
 
-    /** the paths for the chart: past points only slide left, they never change */
-    private void history(Snapshot s, float l, float end, float top, float bottom) {
+    /** the chart's points. The last ten minutes only slide left, the past never changes; a drive's stretches get longer as it goes on */
+    private void history(Snapshot s, long now, boolean fresh) {
+        boolean had = chartAny;
+        float up = 0, down = 0, all = 0; int peak = -1, in = 0, n;
+        usualLine = Float.NaN;
+        if (energyView == 0) {
+            List<float[]> q = Monitor.power.points(s.time);
+            n = q.size();
+            chartX = new float[n]; chartKw = new float[n];
+            for (int i = 0; i < n; i++) { chartX[i] = q.get(i)[0] / com.nemesis.kilowatch.core.Power.WINDOW_MS; chartKw[i] = q.get(i)[5]; }
+        } else {
+            float[] v = energyView == 1 ? Monitor.ride.kw() : Monitor.ride.per100(), usual = energyView == 2 ? usualKm() : null;
+            if (usual != null) usualLine = efficiency(s, usual[1] / usual[0] * 100);
+            float most = usual == null ? 1000 : 2 * usualLine;   // one hill down, or a cold start in the other unit, would squash the rest
+            n = v == null ? 0 : v.length;
+            chartX = new float[n]; chartKw = new float[n];
+            for (int i = 0; i < n; i++) { chartX[i] = 1 - i / (float) Math.max(1, n - 1); chartKw[i] = energyView == 1 ? v[i] : Math.min(most, efficiency(s, v[i])); }
+        }
+        chartAny = n > 1;
+        if (!chartAny) { axis.set(new float[] { 2, 0, 0 }, now, true); return; }
+        for (int i = 0; i < n; i++) {
+            if (chartX[i] > 1) continue;
+            up = Math.max(up, chartKw[i]); down = Math.max(down, -chartKw[i]); all += chartKw[i]; in++;
+            if (i < n - 1 && (peak < 0 || chartKw[i] > chartKw[peak])) peak = i;   // not the one still being averaged
+        }
+        if (energyView == 2 && !Float.isNaN(usualLine)) up = Math.max(up, usualLine * 1.2f);
+        float[] to = { up * 1.08f, 0, chartKw[n - 1] };
+        if (energyView < 2) {
+            int[] scale = energyView == 0 ? Monitor.power.steady(up, down, s.time) : com.nemesis.kilowatch.core.Power.scale(up, down);
+            to[0] = scale[0]; to[1] = scale[1];
+        }
+        curveAvg = in == 0 ? 0 : all / in;
+        chartPeak = peak;
+        peakKw = peak < 0 ? 0 : chartKw[peak];
+        axis.set(to, now, fresh || !had);
+    }
+
+    /** the four small lines; none for a part that did nothing in the ten minutes. Under half a kW up and down stays nearly flat */
+    private void trends(Snapshot s, float l, float end, boolean fresh) {
         List<float[]> q = Monitor.power.points(s.time);
         int n = q.size();
-        chartAny = n > 1;
-        if (!chartAny) { chartScale = new int[] { 2, 0 }; return; }
-        float up = 0, down = 0, all = 0, ms = com.nemesis.kilowatch.core.Power.WINDOW_MS; int peak = -1, in = 0;
-        for (int i = 0; i < n; i++) {
-            float[] a = q.get(i);
-            if (a[0] > ms) continue;
-            up = Math.max(up, a[5]); down = Math.max(down, -a[5]); all += a[5]; in++;
-            if (i < n - 1 && (peak < 0 || a[5] > q.get(peak)[5])) peak = i;   // not the one still being averaged
+        for (int o = 0; o < 4; o++) {
+            float lo = Float.MAX_VALUE, hi = -Float.MAX_VALUE;
+            for (float[] a : q) { lo = Math.min(lo, a[o + 1]); hi = Math.max(hi, a[o + 1]); }
+            trend[o] = null;
+            if (n < 2 || hi < 0.01f && lo > -0.01f) continue;
+            boolean set = trendSet && !fresh;   // the scale follows down slowly, so a peak leaving on the left doesn't make the line jump
+            trendLo[o] = !set || lo < trendLo[o] ? lo : trendLo[o] + (lo - trendLo[o]) * 0.1f;
+            trendHi[o] = !set || hi > trendHi[o] ? hi : trendHi[o] + (hi - trendHi[o]) * 0.1f;
+            float room = Math.max(0.5f, trendHi[o] - trendLo[o]), mid = (trendLo[o] + trendHi[o]) / 2, y = rowY(o);
+            float[] xs = new float[n], ys = new float[n];
+            for (int i = 0; i < n; i++) { xs[i] = end - (end - l) * Math.min(1, q.get(i)[0] / com.nemesis.kilowatch.core.Power.WINDOW_MS); ys[i] = y - (q.get(i)[o + 1] - mid) / room * 36; }
+            trend[o] = smooth(new Path(), xs, ys);
         }
-        chartScale = Monitor.power.steady(up, down, s.time);
-        curveAvg = in == 0 ? 0 : all / in;
-        float k = (bottom - top) / (chartScale[0] - chartScale[1]), zero = top + chartScale[0] * k;
+        trendSet = n > 1;
+    }
+
+    /** kWh for 100 km in the car's own unit for the chart: as it is, or mi/kWh; rolling downhill has no end, so 8 mi/kWh at most */
+    private static float efficiency(Snapshot s, float per100) {
+        return !s.miles ? Math.max(0, per100) : per100 <= 7.77f ? 8 : 62.137f / per100;
+    }
+
+    /** the chart's line and fill, on the scale of the moment */
+    private void chartPaths(float l, float end, float top, float bottom) {
+        if (!chartAny) return;
+        int n = chartX.length;
+        float k = (bottom - top) / (axis.get(0) - axis.get(1)), zero = top + axis.get(0) * k;
         float[] xs = new float[n], ys = new float[n];
-        for (int i = 0; i < n; i++) { xs[i] = end - (end - l) * q.get(i)[0] / ms; ys[i] = zero - q.get(i)[5] * k; }
+        for (int i = 0; i < n; i++) { xs[i] = end - (end - l) * chartX[i]; ys[i] = zero - (i < n - 1 ? chartKw[i] : axis.get(2)) * k; }
         curve = smooth(new Path(), xs, ys);
         under = smooth(new Path(), xs, ys);
         under.lineTo(xs[n - 1], zero); under.lineTo(xs[0], zero); under.close();
         curveX = xs[n - 1]; curveY = ys[n - 1];
-        peakKw = peak < 0 ? 0 : q.get(peak)[5];
-        if (peak >= 0) { peakX = xs[peak]; peakY = ys[peak]; }
-        curveShade = new LinearGradient(l, 0, end, 0, new int[] { sk(GLOW[0]), sk(GLOW[1]), sk(GLOW[2]) }, null, Shader.TileMode.CLAMP);
-        float z = Math.max(0.02f, Math.min(0.98f, (zero - top) / (bottom - top)));   // fading towards the line from both sides
-        underShade = new LinearGradient(0, top, 0, bottom, new int[] { 0x903FC9A0, 0x103FC9A0, 0x704CC38A }, new float[] { 0, z, 1 }, Shader.TileMode.CLAMP);
+        if (chartPeak >= 0) { peakX = xs[chartPeak]; peakY = ys[chartPeak]; }
+        // each fades towards the line
+        overShade = new LinearGradient(0, top, 0, zero + 1, tint(sk(OUT), energyView == 2 ? 0x48 : 0x80), tint(sk(OUT), 0x10), Shader.TileMode.CLAMP);
+        underShade = new LinearGradient(0, zero, 0, bottom + 1, tint(sk(GREEN), 0x10), tint(sk(GREEN), 0x80), Shader.TileMode.CLAMP);
     }
 
     /** a line through every point that never swings past them (level at each turn), whatever their spacing */
@@ -3389,7 +3562,7 @@ final class DashView extends View {
         for (int i = h.size() - 1 - chargesFrom, n = 0; i >= 0 && n < LIST_ROWS; i--, n++, y += 68) {
             final Sessions.Session x = h.get(i);
             int A = "dc".equals(x.kind) ? AMBER : CYAN;
-            text(Format.day(x.end), 700, y, 26, TEXT, regular, Paint.Align.LEFT);
+            text(Format.day(x.start), 700, y, 26, TEXT, regular, Paint.Align.LEFT);
             text(kind(x), 800, y, 26, A, regular, Paint.Align.LEFT);
             text(fitW(x.where.isEmpty() ? x.place : x.where, 190 + E / 4, 26), 926, y, 26, DIM, regular, Paint.Align.LEFT);
             // the part of the battery it filled
@@ -3617,7 +3790,7 @@ final class DashView extends View {
         float[] same = Trips.usual(Trips.of(routes(), d), d), us = usualFor(d);
         int pc = against(us, d);
         card(128, 24, 640, 696);
-        label(Format.day(d.start) + " \u00b7 " + Format.clock(d.start) + " \u2013 " + Format.clock(d.end), 160, 66);
+        label(Format.span(d.start, d.end), 160, 66);
         text(fitW(route(d).isEmpty() ? "Drive" : route(d), 448, 30), 160, 104, 30, TEXT, regular, Paint.Align.LEFT);
         String[] e = halves(Format.efficiency(s, d.km(), d.kwh()));
         hero(e[0], e[1], 160, 200);
@@ -3831,7 +4004,7 @@ final class DashView extends View {
         Snapshot ls = Monitor.latest;
         float hours = (x.end - x.start) / 3600000f;
         card(128, 24, 640, 696);
-        label(Format.day(x.end) + " \u00b7 " + Format.clock(x.start) + " \u2013 " + Format.clock(x.end), 160, 66);
+        label(Format.span(x.start, x.end), 160, 66);
         String at = x.where.isEmpty() ? x.place : x.where;
         text(fitW(kind(x) + (at.isEmpty() ? "" : " \u00b7 " + at), 448, 30), 160, 104, 30, A, regular, Paint.Align.LEFT);
         hero((x.estimated ? "\u2248" : "") + Format.num(x.kwh, 1), "kWh", 160, 200);
@@ -4114,6 +4287,7 @@ final class DashView extends View {
     String crumbs() {
         if (page != 3) return "";
         if (section == 4 && remotePage > 0) return REMOTE[remotePage - 1];
+        if (section == 0 && menuSub > 0) return "Car color";
         return section == 2 && menuSub > 0 ? menuSub == 1 ? "Head unit star key" : "Steering wheel star key" : "";
     }
 
@@ -4122,7 +4296,7 @@ final class DashView extends View {
         LB = low(620); LR = section == 1 ? 1876 + E : roomy ? 1408 : 1340; GL = LR + 54;
         final float step = roomy ? 79 : 86;
         final Context ctx = getContext();
-        if (section != 2) menuSub = 0;
+        if (section != 2 && section != 0) menuSub = 0;
         for (int i = 0; i < SECTIONS.length; i++) {
             final int k = i;
             float y = LT + i * step;
@@ -4154,10 +4328,12 @@ final class DashView extends View {
     }
 
     private void listChanges(SharedPreferences sp, Context ctx) {
+        if (menuSub > 0) { listColors(sp); return; }
         boolean allow = sp.getBoolean("allowChanges", true);
         check("Let Kilowatch change charge settings", allow && SmartCharge.offPending(ctx) ? "Putting Smart charging's changes back first, then off"
             : allow ? "Each change is sent when you tap it, and read back" : "Off: Kilowatch only reads", allow, new Runnable() { public void run() { switchChanges(); } });
-        heading("With ccNC");
+        heading("On screen");
+        opens("Car color", paints()[com.nemesis.kilowatch.core.CarPaint.index(paints(), sp.getString("carColor", null))].name, sub(1));
         check("Look like ccNC", "Full screen, with its bars, theme and font", CcncLook.wanted(ctx), new Runnable() { public void run() { switchLook(); } });
         note("If you change off-peak hours in ccNC, Smart charging leaves them alone until you next plug in.", DIM);
         endList();
@@ -4249,6 +4425,37 @@ final class DashView extends View {
             text("AC " + preset.acLimit + "%  ·  DC " + preset.dcLimit + "%" + current,
                 x+249, y+107, 24, ink, regular, Paint.Align.CENTER);
         }
+    }
+
+    /** the car's colour: its maker's (CarPaint), all ten at once, the car itself beside them, changing as they're tapped */
+    private void listColors(final SharedPreferences sp) {
+        final com.nemesis.kilowatch.core.CarPaint.Paint[] list = paints();
+        final int now = com.nemesis.kilowatch.core.CarPaint.index(list, sp.getString("carColor", null)), across = 5;
+        float w = (LR - LL - 40) / across, h = 208;   // most names take two lines
+        for (int row = 0; row * across < list.length; row++) {
+            if (!take(h, null)) continue;
+            for (int i = row * across; i < list.length && i < (row + 1) * across; i++) {
+                final int k = i;
+                float x = LL + 20 + (i % across + 0.5f) * w, y = ly - h + 68;
+                p.setStyle(Paint.Style.FILL); plain = true;
+                p.setColor(list[i].color); c.drawCircle(x, y, 40, p);
+                p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(1.5f); p.setColor(com.nemesis.kilowatch.core.Skin.light() ? 0x66203040 : 0x66FFFFFF); c.drawCircle(x, y, 40, p);
+                plain = false;
+                if (i == now) { p.setStrokeWidth(4); p.setColor(CYAN); c.drawCircle(x, y, 49, p); }
+                p.setStyle(Paint.Style.FILL);
+                String n = list[i].name; int cut = n.indexOf(' ');
+                if (cut > 0 && n.indexOf(' ', cut + 1) > 0 && cut < 6) cut = n.indexOf(' ', cut + 1);
+                text(cut < 0 ? n : n.substring(0, cut), x, y + 82, 28, i == now ? TEXT : DIM, i == now ? medium : regular, Paint.Align.CENTER);
+                if (cut > 0) text(n.substring(cut + 1), x, y + 114, 28, i == now ? TEXT : DIM, i == now ? medium : regular, Paint.Align.CENTER);
+                rowHit(x - w / 2 + 2, ly - h, x + w / 2 - 2, ly, new Runnable() { public void run() { sp.edit().putString("carColor", list[k].id).apply(); } });
+            }
+        }
+        endList();
+        carImage();
+        float room = Math.min(1876 + E - GL, 620);
+        stage(GL, 108, room, 0);
+        if (carImg != null) { r.set(GL, 108, GL + room, 108 + room * 391 / 760); p.setColor(0xFFFFFFFF); p.setFilterBitmap(true); c.drawBitmap(carImg, null, r, p); }
+        guide("Matched by eye, and a little dimmer than in daylight. The battery and the glow keep their colors, as they show what the car is doing.", 108 + room * 391 / 760 + 44);
     }
 
     private void listSmart(final SharedPreferences sp, final Context ctx, Snapshot s) {
@@ -4348,9 +4555,10 @@ final class DashView extends View {
     }
 
     /** a star key's line: what it does, or how a change is going */
-    private void keyItem(String title, int now, StarKey.Pending pending, long stuckMs, String said, long saidAt, boolean fixed, Runnable run) {
+    private void keyItem(String title, int now, StarKey.Pending pending, long stuckMs, String said, long saidAt, boolean fixed, int held, Runnable run) {
         long t = System.currentTimeMillis();
         String say = fixed ? "Set it in the car's button settings" : now == StarKey.OFF ? "As the car's own button settings say" : StarKey.NAMES[now];
+        if (held != StarKey.OFF) say = (fixed || now == StarKey.OFF ? "Press: the car's setting" : say) + " \u00b7 Hold: " + StarKey.NAMES[held];
         int color = DIM;
         if (pending != null) {
             boolean stuck = t - pending.since > stuckMs;
@@ -4358,25 +4566,34 @@ final class DashView extends View {
             color = stuck ? AMBER : DIM;
             postInvalidateDelayed(500);
         } else if (said != null && t - saidAt < 15000) { say = said; color = AMBER; postInvalidateDelayed(1000); }
-        item(title, say, color, !fixed, !fixed, run);
+        item(title, say, color, true, true, run);
     }
 
     private void listKeys(SharedPreferences sp, final Context ctx) {
         final boolean wheel = menuSub == 2, hmg = StarKey.hmgApi();
         if (menuSub > 0) {
             StarKey.Pending go = wheel ? StarKey.wheelPending : StarKey.headPending;
-            int now = go != null ? go.what : wheel ? StarKey.wheel() : StarKey.headUnit();
-            String[] does = { "The car's own button settings decide", "Starts or cancels battery warming", "Opens it, or closes it while it's open, in Park", "Brings up this screen" };
+            int now = go != null ? go.what : wheel ? StarKey.wheel() : StarKey.headUnit(), held = StarKey.hold(ctx, wheel);
+            String[] does = { "The car's own button settings decide", "Starts or cancels battery warming", "Opens it, or closes it while it's open, in Park", "Brings up this screen", "Goes to the Energy page" };
+            if (!(wheel && hmg)) {
+                heading("Short press");
+                for (int i = 0; i < does.length; i++) {
+                    final int k = i;
+                    tick(StarKey.NAMES[i], does[i], DIM, i == now, true, new Runnable() { public void run() { StarKey.change(ctx, wheel, k); menuSub = 0; } });
+                }
+            }
+            heading("Long press");
             for (int i = 0; i < does.length; i++) {
                 final int k = i;
-                tick(StarKey.NAMES[i], does[i], DIM, i == now, true, new Runnable() { public void run() { StarKey.change(ctx, wheel, k); menuSub = 0; } });
+                tick(StarKey.NAMES[i], i == 0 ? "Opens the settings for the key" : does[i], DIM, i == held, true, new Runnable() { public void run() { StarKey.setHold(ctx, wheel, k); } });
             }
             endList();
-            guide("What a press of the star key does.", 108);
+            guide(wheel && hmg ? "With HMG-API, a short press is set in the car's own button settings, where Kilowatch is one of the choices."
+                : "What the star key does when you press it and, further down, when you hold it.", 108);
             return;
         }
-        keyItem("Head unit star key", StarKey.headUnit(), StarKey.headPending, StarKey.STUCK_MS, StarKey.headSaid, StarKey.headSaidAt, false, sub(1));
-        keyItem("Steering wheel star key", StarKey.wheel(), StarKey.wheelPending, StarKey.WHEEL_STUCK_MS, StarKey.wheelSaid, StarKey.wheelSaidAt, hmg, sub(2));
+        keyItem("Head unit star key", StarKey.headUnit(), StarKey.headPending, StarKey.STUCK_MS, StarKey.headSaid, StarKey.headSaidAt, false, StarKey.hold(ctx, false), sub(1));
+        keyItem("Steering wheel star key", StarKey.wheel(), StarKey.wheelPending, StarKey.WHEEL_STUCK_MS, StarKey.wheelSaid, StarKey.wheelSaidAt, hmg, StarKey.hold(ctx, true), sub(2));
         heading("Pop-ups");
         check("When a charge ends", "Finished, or stopped short while still plugged in", sp.getBoolean("chargeEndPopup", true), flip("chargeEndPopup", true));
         final int below = sp.getInt("plugBelow", com.nemesis.kilowatch.core.PlugReminder.DEFAULT_BELOW);
@@ -4387,8 +4604,8 @@ final class DashView extends View {
             new Runnable() { public void run() { prefs().edit().putInt("plugBelow", com.nemesis.kilowatch.core.PlugReminder.level(String.valueOf(below + 5))).apply(); } });
         check("Open Kilowatch when you plug in", "If the head unit's screen is on", sp.getBoolean("openOnPlug", false), flip("openOnPlug", false));
         endList();
-        guide(hmg ? "With HMG-API, the steering wheel's star key is set in the car's own button settings, where Kilowatch is one of the choices."
-            : "The star keys can precondition the battery, open the charge port or open Kilowatch.", 108);
+        guide(hmg ? "With HMG-API, a short press of the steering wheel's star key is set in the car's own button settings, where Kilowatch is one of the choices."
+            : "The star keys can precondition the battery, open the charge port or open Kilowatch. Opening the car's own button settings turns them off again.", 108);
     }
 
     private void listRates(SharedPreferences sp, Snapshot s) {
@@ -4932,7 +5149,7 @@ final class DashView extends View {
         r.set(560, 120, 1360, 600); p.setColor(0xFF0F171F); c.drawRoundRect(r, 18, 18, p);
         card(560, 120, 1360, 600);
         text("While the car was off", 600, 184, 34, TEXT, light, Paint.Align.LEFT);
-        text(Format.day(a.start) + " " + Format.clock(a.start) + " – " + Format.clock(a.end), 600, 220, 26, DIM, regular, Paint.Align.LEFT);
+        text(Format.span(a.start, a.end), 600, 220, 26, DIM, regular, Paint.Align.LEFT);
         text(Format.pct(a.soc0) + "% → " + Format.pct(a.soc1) + "%", 600, 310, 56, CYAN, light, Paint.Align.LEFT);
         text("about " + Format.num(a.kwh, 1) + " kWh · about " + Format.money(a.cost), 600, 366, 30, TEXT, regular, Paint.Align.LEFT);
         if (s != null) text("Range now " + Format.dist(s, s.rangeKm) + " " + Format.unit(s), 600, 406, 26, DIM, regular, Paint.Align.LEFT);

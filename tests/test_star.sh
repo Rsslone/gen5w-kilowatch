@@ -14,7 +14,7 @@ printf '#!/bin/sh\nprintf "%%s" "$2" > "%s/props/$1"\n' "$T" > "$T/bin/setprop"
 # the mode service: call 37 with a string sets the head unit's key
 printf '#!/bin/sh\n[ "$1" = call ] && [ "$2" = com.hkmc.micom.mode ] && [ "$3" = 37 ] && printf "%%s" "$5" > "%s/props/persist.sys.key.custom"\n' "$T" > "$T/bin/service"
 chmod +x "$T/bin/"*
-export KWT_PATH="$T/bin" KWT_DATA="$T/data" KWT_STATE="$T/state" KWT_TEST=1
+export KWT_OEM="$T/oem" KWT_PATH="$T/bin" KWT_DATA="$T/data" KWT_STATE="$T/state" KWT_TEST=1
 fail() { echo "FAIL $*"; exit 1; }
 STAR=com.nemesis.kilowatch.action.PRECONDITION
 prop() { cat "$T/props/$1" 2>/dev/null; }
@@ -96,6 +96,28 @@ $SH "$ROOT/package/scripts/post.sh" >/dev/null
 echo "off 12" > "$T/data/files/star-wheel"; $SH "$SVC" >/dev/null
 [ "$(prop persist.sys.key.swrccustom)" = com.example.mine ] || fail "off after open: the car's own choice"
 echo "ok   star keys can open Kilowatch"
+ENERGY=com.nemesis.kilowatch.action.OPEN_ENERGY
+echo "energy 13" > "$T/data/files/star-wheel"; $SH "$SVC" >/dev/null
+[ "$(prop persist.sys.key.swrccustom)" = "$ENERGY" ] || fail "energy: the wheel key opens the Energy page"
+$SH "$ROOT/package/scripts/preun.sh"
+[ "$(prop persist.sys.key.swrccustom)" = com.mobis.intent.action.SWRC_CUSTOM_SHORTCUT ] || fail "energy key back to None"
+$SH "$ROOT/package/scripts/post.sh" >/dev/null
+[ "$(prop persist.sys.key.swrccustom)" = "$ENERGY" ] || fail "an update keeps the energy key"
+echo "off 14" > "$T/data/files/star-wheel"; $SH "$SVC" >/dev/null
+[ "$(prop persist.sys.key.swrccustom)" = com.example.mine ] || fail "off after energy: the car's own choice"
+for a in $(grep -o '"com.nemesis.kilowatch.action[^"]*"' "$ROOT/kilowatch/mod.json" | tr -d '"'); do grep -q "\"$a\"" "$ROOT/app/AndroidManifest.xml" || fail "$a isn't in the manifest"; done
+echo "ok   star keys can open the Energy page"
+# the car's own copies of the keys, one per driver profile: None after an uninstall, ours again after an update
+mkdir -p "$T/oem"; O=$T/oem
+echo "$STAR" > "$O/0_persist.sys.key.swrccustom"; echo "$PORT" > "$O/1_persist.sys.key.custom"
+echo com.example.map > "$O/1_persist.sys.key.swrccustom"; echo x > "$O/0_lastmodestatus.dat"
+$SH "$ROOT/package/scripts/preun.sh"
+[ "$(cat "$O/0_persist.sys.key.swrccustom")" = com.mobis.intent.action.SWRC_CUSTOM_SHORTCUT ] && [ "$(cat "$O/1_persist.sys.key.custom")" = com.mobis.intent.action.CUSTOM_SHORTCUT ] || fail "saved copies back to None"
+[ "$(cat "$O/1_persist.sys.key.swrccustom")" = com.example.map ] && [ "$(cat "$O/0_lastmodestatus.dat")" = x ] || fail "other saved copies left alone"
+echo com.example.later > "$O/1_persist.sys.key.custom"
+$SH "$ROOT/package/scripts/post.sh" >/dev/null
+[ "$(cat "$O/0_persist.sys.key.swrccustom")" = "$STAR" ] && [ "$(cat "$O/1_persist.sys.key.custom")" = com.example.later ] && [ ! -e "$T/state/star.files" ] || fail "saved copies after an update"
+echo "ok   the car's saved copies of the keys: None after an uninstall, back after an update, others left alone"
 # the drive log deleted in the app: gone from the kept copies too, the rest stays
 mkdir -p "$T/data/files" "$T/state/keep/files" "$T/state/keep.last/files"
 for k in keep keep.last; do echo d > "$T/state/$k/files/drives.csv"; echo d > "$T/state/$k/files/drive.csv"; echo s > "$T/state/$k/files/sessions.csv"; done

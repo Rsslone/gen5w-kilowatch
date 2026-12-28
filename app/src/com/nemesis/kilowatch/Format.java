@@ -32,6 +32,12 @@ final class Format {
         return new SimpleDateFormat("h:mm a", Locale.US).format(new Date(t));
     }
 
+    /** from when to when, under the day it began: an overnight charge is that evening's, not the next morning's (an owner's report, 2026-12-28) */
+    static String span(long start, long end) {
+        if (end - start >= 24 * 3600000L) return day(start) + " \u2013 " + day(end);   // found later, e.g. charged while the car was off
+        return day(start) + " \u00b7 " + clock(start) + " \u2013 " + clock(end);
+    }
+
     static String day(long t) {
         return new SimpleDateFormat("MMM d", Locale.US).format(new Date(t));
     }

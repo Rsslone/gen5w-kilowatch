@@ -17,6 +17,12 @@ public final class Decoder {
 
     public static final float DEFAULT_CAPACITY_KWH = 77.4f; // 2023 Ioniq 5 long range, usable
 
+    /** which of the car's two sources for the charge port door counts: 0 the first, 1 the second, only when just that one says open or closed (1 or 2) */
+    public static int door(Integer first, Integer second) {
+        boolean a = first != null && (first == 1 || first == 2), b = second != null && (second == 1 || second == 2);
+        return !a && (b || first == null) ? 1 : 0;
+    }
+
     public static Snapshot decode(CarSource car, long now) {
         Snapshot s = new Snapshot();
         s.time = now;
@@ -145,8 +151,8 @@ public final class Decoder {
         if (s.raw.containsKey("XEV_MIN_BATT_TEMP") && bt >= -40 && bt <= 60) s.battTempC = bt;
         s.coolW = watts(get(s, "DATC_BATTERYCOMPPWRCON_W"), 20, 1000);
         s.condFail = s.raw.containsKey("BMS_BATTCONDFAILPOPUP") ? get(s, "BMS_BATTCONDFAILPOPUP") : -1;
-        // VCMS_CHGSTOP_STA=1 enables the Stop button (notes/vehicle-commands.md).
-        // No verified stop reasons. Keep this and VCMS_CHGALARM_STA in raw diagnostics.
+        // VCMS_CHGSTOP_STA isn't why a charge stopped: at 1 the car offers its Stop button (notes/vehicle-commands.md). In the log only.
+        // VCMS_CHGALARM_STA went 0 -> 2 -> 8 on a normal AC start: a status, not a fault. Shown raw only.
         s.fastChargeFailed = s.fast && sane(get(s, "ALRAM_QUCKCHAR_FAIL"), 1, 254);
 
         s.state = classify(s, v2l, get(s, "OBC_CHG_FINISHED") > 0);

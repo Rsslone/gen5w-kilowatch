@@ -362,9 +362,8 @@ def car_card(car, csrf):
         out.append("<div class=l style='margin-top:16px'>Recent sessions</div>")
         for r in sess:
             d = json.loads(r["data"])
-            when = datetime.fromtimestamp(d.get("end", 0) / 1000, timezone.utc).strftime("%b %d")
-            out.append("<div class=r><span>%s %s</span><span>%s → %s%% · %s kWh</span></div>" % (
-                when, e(d.get("place", "")), fmt(level(d.get("soc0"))), fmt(level(d.get("soc1"))), fmt(d.get("kwh"), 1)))
+            out.append("<div class=r><span><span data-t='%d' data-d=1></span> %s</span><span>%s → %s%% · %s kWh</span></div>" % (
+                number(d.get("start")) or 0, e(d.get("place", "")), fmt(level(d.get("soc0"))), fmt(level(d.get("soc1"))), fmt(d.get("kwh"), 1)))
     out.append("</div>")
     out.append(drives_card(car, s))
     return "".join(out)

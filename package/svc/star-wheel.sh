@@ -1,8 +1,8 @@
 #!/system/bin/sh
 # Kilowatch service kilowatch/star-wheel: sets the steering wheel's star key for the app.
 #
-# The wheel's key is the property persist.sys.key.swrccustom, which only root can set (the
-# car's mode service has a setter for the head unit's key only, which the app calls itself).
+# Since 0.2.2 only a fallback: the app sets both keys through the car's mode service (StarKey.setWheel), which also
+# saves them. This only changes the property, which the car sets back at its next start.
 # The app's choice in Settings > Keys and pop-ups (StarKey.setWheel) writes files/star-wheel in its
 # own data: "on <time>", "port <time>", "open <time>" or "off <time>". Each new request is applied once, so a
 # key changed later in the car's own button settings is left as it is.
@@ -29,6 +29,7 @@ FORGET=$DATA/files/forget-drives
 STAR=com.nemesis.kilowatch.action.PRECONDITION
 PORT=com.nemesis.kilowatch.action.CHARGE_PORT
 OPEN=com.nemesis.kilowatch.action.OPEN
+ENERGY=com.nemesis.kilowatch.action.OPEN_ENERGY
 WHEEL_NONE=com.mobis.intent.action.SWRC_CUSTOM_SHORTCUT
 POLL=${KWT_STAR_POLL:-2}
 PASSES=${KWT_STAR_PASSES:-0}
@@ -36,7 +37,7 @@ mkdir -p "$STATE" 2>/dev/null
 
 log() { echo "$(date 2>/dev/null) $*"; }
 
-ours() { [ "$1" = "$STAR" ] || [ "$1" = "$PORT" ] || [ "$1" = "$OPEN" ]; }
+ours() { [ "$1" = "$STAR" ] || [ "$1" = "$PORT" ] || [ "$1" = "$OPEN" ] || [ "$1" = "$ENERGY" ]; }
 
 set_to() {
     [ "$cur" = "$1" ] && return 0
@@ -52,6 +53,7 @@ apply() {
         on) set_to "$STAR" Precondition ;;
         port) set_to "$PORT" "Open charge port" ;;
         open) set_to "$OPEN" "Open Kilowatch" ;;
+        energy) set_to "$ENERGY" "Open Energy" ;;
         off)
             ours "$cur" || return 0
             to=$(cat "$PREV" 2>/dev/null)
