@@ -16,14 +16,14 @@ public final class ChargeEnd {
 
     private boolean was;
     private long since;
-    private int target = -1;
+
 
     /** with every reading; the pop-up's text once a charge has ended, else null */
-    public String step(Snapshot s) {
+    public String step(Snapshot s) { return step(s, false); }
+
+    public String step(Snapshot s, boolean plannedPause) {
         if (s.charging) {
             was = true; since = 0; fast = s.fast;
-            int t = s.fast ? s.targetDc : s.targetAc;
-            if (t > 0) target = t;
             return null;
         }
         if (!was) return null;
@@ -33,10 +33,19 @@ public final class ChargeEnd {
         if (s.time - since < SETTLE) return null;
         was = false;
         soc = Level.whole(s.soc);
-        limit = target;
-        complete = target > 0 && s.soc >= target - 1.5f;
+        limit = fast ? s.targetDc : s.targetAc;
+        complete = limit > 0 && s.soc >= limit;
+        if (!fast && plannedPause && !s.atTarget()) return "Charging paused at " + soc + "% · Smart Charging";
         if (complete) return (fast ? "Fast charge" : "Charge") + " complete: " + soc + "%.";
-        return (fast ? "Fast charging" : "Charging") + " stopped at " + soc + "%" + (target > 0 ? " (limit " + target + "%)" : "")
+        return (fast ? "Fast charging" : "Charging") + " stopped at " + soc + "%" + (limit > 0 ? " (limit " + limit + "%)" : "")
             + ". Still plugged in.";
+    }
+
+    /** A charge event only describes the readings that generated it. */
+    public static boolean current(Snapshot event, Snapshot now) {
+        return now != null && !now.asleep && event.plugged == now.plugged
+            && event.state == now.state && event.charging == now.charging && event.fast == now.fast
+            && event.targetAc == now.targetAc && event.targetDc == now.targetDc
+            && Math.round(event.soc) == Math.round(now.soc);
     }
 }
