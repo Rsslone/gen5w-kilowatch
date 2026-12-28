@@ -38,19 +38,10 @@ final class CarWriter {
 
     /** runs on a worker thread; returns one line per change for the screen */
     static List<String> send(Context c, HevSource car, Changes ch) {
-        return send(c, car, ch, false);
-    }
-
-    // Only a regular scheduled departure may use the saved-hours response.
-    // Temporary holds, restores and explicit edits still need strict readback.
-    static List<String> send(Context c, HevSource car, Changes ch, boolean scheduledDeparture) {
         List<String> out = new ArrayList<String>();
         if (!allowed(c)) { out.add("Changing settings is switched off (Settings)."); return out; }
         if (!car.connect()) { out.add("The EV service isn't answering: nothing sent."); return out; }
         ChargePlan to = ch.result;
-        Snapshot now;
-        ChargePlan got;
-        int[] hours = null;
         try {
             if ((ch.commands & Changes.LIMITS) != 0) {
                 int[] l = ch.limitsRaw();
@@ -64,9 +55,9 @@ final class CarWriter {
                 call(c, car, "setVCMSCurrent", new Class<?>[] { int.class }, to.current);
             }
             if ((ch.commands & Changes.OFFPEAK) != 0) {
-                hours = to.econArray();
-                checkEcon(hours);
-                call(c, car, "setEconomicChargeTime", new Class<?>[] { int[].class }, (Object) hours);
+                int[] e = to.econArray();
+                checkEcon(e);
+                call(c, car, "setEconomicChargeTime", new Class<?>[] { int[].class }, (Object) e);
             }
             if ((ch.commands & Changes.CONDITIONING) != 0) {
                 if (to.conditioning != 0 && to.conditioning != 1) throw new IllegalArgumentException("battery conditioning must be on or off");
@@ -78,27 +69,16 @@ final class CarWriter {
                 checkDepart(d);
                 call(c, car, "setDepartTimeNClimateSet", new Class<?>[] { int[].class }, (Object) d);
             }
-            Thread.sleep(readBack);
-            now = Decoder.decode(car, System.currentTimeMillis());
-            got = ChargePlan.fromCar(now);
-            // At plug-in the first write can be ignored while AC starts. Retry
-            // only the hours, once, if the original Off settings are untouched.
-            if (scheduledDeparture && hours != null && now.state == Snapshot.State.AC
-                    && got.offPeakMode == 0 && Arrays.equals(ch.car.econArray(), got.econArray())
-                    && allowed(c) && !stopped(c) && doing == 0 && SmartCharge.scheduled(c)
-                    && SmartCharge.holding(c) && !SmartCharge.offPending(c)) {
-                log(c, "smart charging: still Off with AC charging, retrying hours once");
-                call(c, car, "setEconomicChargeTime", new Class<?>[] { int[].class }, (Object) hours);
-                Thread.sleep(readBack);
-                now = Decoder.decode(car, System.currentTimeMillis());
-                got = ChargePlan.fromCar(now);
-            }
         } catch (Throwable t) {
             out.add("Stopped: " + HevSource.root(t));
             log(c, "error " + HevSource.root(t));
             return out;
         }
 
+        // read back
+        try { Thread.sleep(readBack); } catch (InterruptedException ignored) { }
+        Snapshot now = Decoder.decode(car, System.currentTimeMillis());
+        ChargePlan got = ChargePlan.fromCar(now);
         if ((ch.commands & Changes.LIMITS) != 0) {
             out.add(got.acLimit == to.acLimit && got.dcLimit == to.dcLimit ? "Charge limits set: AC " + got.acLimit + "%, DC " + got.dcLimit + "%"
                 : "Sent charge limits AC " + to.acLimit + "%, DC " + to.dcLimit + "%; the car now shows AC " + got.acLimit + "%, DC " + got.dcLimit + "%");
@@ -108,14 +88,8 @@ final class CarWriter {
                 : "Sent charging current " + ChargePlan.CURRENT[to.current] + "; the car shows " + (got.current < 0 ? "nothing yet" : ChargePlan.CURRENT[got.current]));
         }
         if ((ch.commands & Changes.OFFPEAK) != 0) {
-            int[] timing = now.groups.get("getRealSchedInfo");
-            if (scheduledDeparture) log(c, "schedule readback: saved " + Arrays.toString(got.econArray())
-                + ", timer " + Arrays.toString(timing) + ", charging " + now.charging);
-            if (sharedWindowConfirmed(to, got, timing))
-                out.add("Off-peak hours set (shared window " + Changes.window(to.weekday) + " confirmed)");
-            else if (scheduledDeparture && sharedHoursMatch(to, got))
-                out.add("Off-peak hours set (saved " + Changes.window(to.weekday) + ")");
-            else if (got.offPeakMode == to.offPeakMode) out.add(Changes.offPeakSaid(to, got));
+            // The car can retain the requested hours even when off-peak charging is disabled.
+            if (got.offPeakMode == to.offPeakMode) out.add(Changes.offPeakSaid(to, got));
             else out.add("Sent off-peak hours; the car shows " + ChargePlan.modeName(got.offPeakMode)
                 + ", weekdays " + Changes.window(got.weekday) + ", weekends " + Changes.window(got.weekend));
         }
@@ -129,20 +103,6 @@ final class CarWriter {
         }
         log(c, "read back: " + out);
         return out;
-    }
-
-    // For a temporary hold on a single-window unit, require the projected
-    // session to corroborate both endpoints. A normal departure can finish
-    // earlier than the window ends, so verify its saved settings separately.
-    static boolean sharedWindowConfirmed(ChargePlan to, ChargePlan got, int[] real) {
-        return sharedHoursMatch(to, got) && Arrays.equals(to.weekday, ChargePlan.sessionTimes(real));
-    }
-
-    private static boolean sharedHoursMatch(ChargePlan to, ChargePlan got) {
-        return to.offPeakMode == ChargePlan.MODE_ONLY && got.offPeakMode == to.offPeakMode
-            && to.weekday != null && Arrays.equals(to.weekday, to.weekend)
-            && Arrays.equals(to.weekday, got.weekday) && got.weekend != null
-            && got.weekend[0] == 0 && got.weekend[1] == 0;
     }
 
     /** stopping and resuming from the remote page: its own switch, on top of "allow changes" */

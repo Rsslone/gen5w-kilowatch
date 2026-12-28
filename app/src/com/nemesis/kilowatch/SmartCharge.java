@@ -763,7 +763,7 @@ final class SmartCharge {
                     e.apply();
                     CarWriter.log(c, "smart charging: " + where + ", " + what + (fPlan == null ? "" : String.format(java.util.Locale.US,
                         "; %.1f kWh at %.1f kW", fPlan.kwh, fPlan.kwh / fPlan.hours)));
-                    List<String> r = ch.none() ? null : CarWriter.send(c, new HevSource(), ch, schedule && fPlan != null);
+                    List<String> r = ch.none() ? null : CarWriter.send(c, new HevSource(), ch);
                     if (fPlan != null && r != null && !Monitor.took(r)) {
                         // Restoring can itself drop STD_CHA. A new plug edge must
                         // never replay a refused schedule, even after a restart.

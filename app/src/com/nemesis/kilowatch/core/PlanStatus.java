@@ -35,7 +35,7 @@ public final class PlanStatus {
         else if (configuredChanged) hours = Hours.DIFFERENT;
         else if (!valid(car.weekday) || !valid(car.weekend)) hours = Hours.UNKNOWN;
         else if (Arrays.equals(expected, effective)) hours = Hours.CONFIRMED;
-        else if (Arrays.equals(expected, car.weekend) || (!hold && empty(car.weekend))) hours = Hours.SAVED;
+        else if (Arrays.equals(expected, car.weekend) || empty(car.weekend)) hours = Hours.SAVED;
         else hours = Hours.UNKNOWN;
         boolean scheduled = hours == Hours.CONFIRMED || hours == Hours.SAVED;
         boolean before = scheduled && s.plugged && limit > 0 && !s.atTarget()

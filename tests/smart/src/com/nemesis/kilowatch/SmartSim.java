@@ -846,23 +846,22 @@ public class SmartSim {
         settle();
         check(Arrays.equals(econ(),original) && HevSource.sent.size()==before+2, "real disconnect restores once");
 
-        // Dec 27, 19:11. The plug-in write left Off unchanged as AC started.
         // At 19:19 the saved window changed, with both timing fields still unset.
         t += 5 * H + 18 * 60000;
         sp.edit().putInt("readyMargin", 15).apply();
         HevSource.scheduleReply = new int[]{7,31,63,7,31,63,111,0,0};
-        HevSource.startAcInstead = true;
         before = HevSource.sent.size();
         SmartCharge.step(c, snap(t,58.5f,true));
         settle();
-        check(HevSource.sent.size() == before + 2 && econ()[8] == 3 && SmartCharge.active != null,
-            "unchanged Off during AC startup gets one schedule retry");
+        check(HevSource.sent.size() == before + 1 && econ()[8] == 3 && SmartCharge.active != null,
+            "scheduled hours saved with a single write");
+        HevSource.f.put("CHG_STS", 1);
         Snapshot charging = Decoder.decode(new HevSource(), t+9000);
         check(SmartCharge.live(c,charging).earlyCharge && !SmartCharge.live(c,charging).waiting,
             "saved hours never imply charging has actually paused");
         SmartCharge.step(c,snap(t+180000,59,false));
         settle();
-        check(Arrays.equals(econ(),original), "unplug after retry restores original Off");
+        check(Arrays.equals(econ(),original), "unplug after a single write restores original Off");
 
         t += 8 * 60000;
         int[] manual = {3,0,9,0,0,0,0,0,3,0,0,0};
@@ -884,19 +883,18 @@ public class SmartSim {
         sp.edit().putInt("readyMargin", 30).apply();
         t += 180000;
 
-        // If both writes are ignored, later polls must not keep trying.
-        HevSource.startAcInstead = HevSource.ignoreHours = true;
+        // Dec 27, 19:11. AC started with hours still Off. Never repeat the write.
+        HevSource.startAcInstead = true;
         before = HevSource.sent.size();
         SmartCharge.step(c, snap(t+1000,65,true));
         settle();
-        HevSource.ignoreHours = false;
         SmartCharge.step(c, snap(t+12000,65,true));
         settle();
         SmartCharge.step(c, snap(t+20000,65,true));
         settle();
-        check(HevSource.sent.size() == before+2 && SmartCharge.active == null
+        check(HevSource.sent.size() == before+1 && SmartCharge.active == null
             && SmartCharge.paused(c,"Home") != null && Arrays.equals(econ(),original),
-            "two ignored writes leave Off alone and pause without cycling");
+            "one ignored write leaves Off alone and pauses without cycling");
         SmartCharge.step(c, snap(t+30000,65,false));
         settle();
         SmartCharge.resume(c,"Home");
@@ -994,21 +992,20 @@ public class SmartSim {
         want.offPeakMode = got.offPeakMode = ChargePlan.MODE_ONLY;
         want.weekday = want.weekend = got.weekday = new int[] {550,560};
         got.weekend = new int[] {0,0};
-        int[] real = {0,9,20,0,9,10,87,0,1};
-        check(CarWriter.sharedWindowConfirmed(want, got, real), "effective clock minutes match both endpoints");
-        check(!CarWriter.sharedWindowConfirmed(want, got, null)
-            && !CarWriter.sharedWindowConfirmed(want, got, new int[] {7,31,63,7,31,63})
-            && !CarWriter.sharedWindowConfirmed(want, got, new int[] {1,4,40,1,6,50,123,0,1})
-            && !CarWriter.sharedWindowConfirmed(want, got, new int[] {0,9,20,0,9,0}),
-            "missing, inactive and stale effective windows rejected");
+        check(Changes.offPeakSaid(want, got).equals("Off-peak hours set"), "shared saved window accepted");
+        HevSource.g.put("getLastEconomicChargeTime", new int[] {9,1,9,2,0,0,0,0,0,0,0,0});
         got.offPeakMode = 0;
-        check(!CarWriter.sharedWindowConfirmed(want, got, real), "off mode rejected");
+        HevSource.ignoreHours = true;
+        check(!Monitor.took(CarWriter.send(c, new HevSource(), Changes.between(got, want))),
+            "matching shared hours with mode still Off cannot confirm a hold");
+        HevSource.ignoreHours = false;
         got.offPeakMode = ChargePlan.MODE_ONLY;
+        HevSource.g.put("getLastEconomicChargeTime", original.clone());
         got.weekend = new int[] {550,570};
-        check(!CarWriter.sharedWindowConfirmed(want, got, real), "conflicting weekend rejected");
+        check(Changes.offPeakSaid(want, got).startsWith("Sent"), "conflicting weekend rejected");
         got.weekend = new int[] {0,0};
         want.weekend = new int[] {550,570};
-        check(!CarWriter.sharedWindowConfirmed(want, got, real), "different requested weekend must match exactly");
+        check(Changes.offPeakSaid(want, got).startsWith("Sent"), "different requested weekend must match exactly");
         int before = HevSource.sent.size();
         SmartCharge.step(c, snap(h - 1000, 47, false));
         SmartCharge.step(c, snap(h, 47, true));

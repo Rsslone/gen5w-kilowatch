@@ -884,8 +884,24 @@ public class CoreTest {
         Calendar wake = Calendar.getInstance();
         wake.set(2026, Calendar.DECEMBER, 28, 9, 10, 0);
         hold.holdUntil = wake.getTimeInMillis();
-        check(new PlanStatus(paused, hold, null).hours == PlanStatus.Hours.UNKNOWN,
-            "a temporary hold still requires confirmation of the shared window");
+        long originalTime = paused.time;
+        paused.time = hold.holdUntil - 3600000L;
+        status = new PlanStatus(paused, hold, null);
+        check(status.hold && status.waiting && status.hours == PlanStatus.Hours.SAVED && !status.offPeakWait,
+            "Smart Charging shows Hold and Wait with shared hours and no projected timer");
+        paused.groups.put("getRealSchedInfo", new int[] {1,9,18,1,9,10});
+        status = new PlanStatus(paused, hold, null);
+        check(status.hold && status.waiting && status.hours == PlanStatus.Hours.SAVED,
+            "a shorter projection keeps Hold and Wait visible");
+        paused.charging = true;
+        status = new PlanStatus(paused, hold, null);
+        check(!status.waiting && status.earlyCharge, "active charging takes precedence over Hold and Wait");
+        paused.charging = false;
+        paused.groups.get("getLastEconomicChargeTime")[1] = 0;
+        status = new PlanStatus(paused, hold, null);
+        check(!status.waiting && status.hours == PlanStatus.Hours.DIFFERENT, "edited hours invalidate the hold");
+        paused.groups.get("getLastEconomicChargeTime")[1] = 1;
+        paused.time = originalTime;
         paused.groups.put("getRealSchedInfo", new int[] {0,9,20,0,9,10,87,0,1});
         status = new PlanStatus(paused, planned, window);
         check(status.limitChanged && status.waiting && status.hours == PlanStatus.Hours.CONFIRMED,
