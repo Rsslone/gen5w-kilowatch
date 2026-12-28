@@ -1767,8 +1767,8 @@ final class DashView extends View {
                 return new String[] { "Waiting to charge", "Plugged in · No power flowing" };
             case DONE: return new String[] { "Charge complete", "At your limit · unplug any time" };
             case STOPPED:
-                return new String[] { "Charging stopped", s.fastChargeFailed
-                    ? "The car reported a fast charging failure" : "The car didn’t report a reason" };
+                return new String[] { "Charging stopped", s.alarmCode > 0
+                    ? "Stopped before your limit (code " + s.alarmCode + ")" : "The car didn’t report a reason" };
             case V2L: return new String[] { "V2L", "Powering devices" + (s.v2lStopSoc > 0 ? " · stops at " + s.v2lStopSoc + "%" : "") };
             case IDLE: if (s.utility) return new String[] { "Utility Mode", "Press the car's power button to end it" };
                 return new String[] { "Parked", "Car on · climate running" };

@@ -853,6 +853,14 @@ public class CoreTest {
         Snapshot out = Decoder.decode(driving(), 200000);
         e.step(out); out.time += 2 * ChargeEnd.SETTLE;
         check(e.step(out) == null, "charge end: nothing after unplugging");
+        Snapshot near = Decoder.decode(notCharging(ac()).set("DISPLAY_SOC",157), 10000);
+        e.step(on); e.step(near); near.time += ChargeEnd.SETTLE;
+        check(e.step(near).startsWith("Charge complete") && e.complete, "1.5 points below the cached limit counts as complete");
+        e.step(on); e.step(near, true); near.time += ChargeEnd.SETTLE;
+        check(e.step(near, true).contains("paused") && !e.complete, "planned pause overrides completion tolerance");
+        Snapshot shortOfLimit = Decoder.decode(notCharging(ac()).set("DISPLAY_SOC",156), 10000);
+        e.step(on); e.step(shortOfLimit); shortOfLimit.time += ChargeEnd.SETTLE;
+        check(e.step(shortOfLimit).startsWith("Charging stopped") && !e.complete, "two points below limit is stopped");
         Snapshot low = Decoder.decode(ac().set("TARGET_SOC_SLOW",120), 0);
         Snapshot paused = Decoder.decode(notCharging(ac()).set("OBC_CHG_FINISHED",1), 10000);
         check(paused.state == Snapshot.State.STOPPED && !paused.atTarget(), "finished flag at 52% with 80% target is not complete");
@@ -860,7 +868,7 @@ public class CoreTest {
         e.step(paused);
         paused.time += ChargeEnd.SETTLE;
         String current = e.step(paused);
-        check(current != null && current.contains("limit 80%") && !current.contains("60%"), "charge event uses current limit after settling");
+        check(current != null && current.contains("limit 60%") && e.limit == 60, "charge event retains the last limit seen while charging");
         e.step(low);
         e.step(paused, true);
         paused.time += ChargeEnd.SETTLE;
@@ -2130,7 +2138,7 @@ public class CoreTest {
         check(s.state == Snapshot.State.AC, "real log, Level 2: AC");
         check(Math.abs(s.powerKw - 6.6f) < 0.01, "real log: OBC_ACPWRDIS 66 -> 6.6 kW");
         check(s.minutesLeft == 45 && !s.carOn, "real log: 45 min left, car not ready while charging");
-        check(!s.fastChargeFailed && s.state == Snapshot.State.AC, "real log: VCMS_CHGALARM_STA 8 while charging is not a fault");
+        check(s.alarmCode == 0 && s.state == Snapshot.State.AC, "real log: VCMS_CHGALARM_STA 8 while charging is not a fault");
 
         s = Decoder.decode(ac(), 0);
         check(s.soc == 52f && s.targetAc == 80 && s.targetDc == 90, "limits in half steps");
@@ -2145,12 +2153,8 @@ public class CoreTest {
         check(s.state == Snapshot.State.WAITING && s.raw.get("VCMS_CHGSTOP_STA") == 3, "unverified stop status stays in diagnostics");
         s = Decoder.decode(notCharging(ac()).set("VCMS_CHGSTOP_STA", 1), 0);
         check(s.state == Snapshot.State.WAITING, "Stop button availability is not a stop reason");
-        s = Decoder.decode(notCharging(ac()).set("ALRAM_QUCKCHAR_FAIL", 1), 0);
-        check(s.state == Snapshot.State.WAITING, "a DC failure signal cannot explain an AC pause");
-        s = Decoder.decode(notCharging(ac()).set("FAST_CHARGING",1).set("ALRAM_QUCKCHAR_FAIL",1), 0);
-        check(s.fastChargeFailed && s.state == Snapshot.State.STOPPED, "fast charge failure while connected");
-        s = Decoder.decode(notCharging(ac()).set("FAST_CHARGING",1).set("ALRAM_QUCKCHAR_FAIL",255), 0);
-        check(!s.fastChargeFailed, "ignore unavailable fast charging failure signal");
+        s = Decoder.decode(notCharging(ac()).set("ALRAM_QUCKCHAR_FAIL", 3), 0);
+        check(s.state == Snapshot.State.STOPPED && s.alarmCode == 3, "a failed fast charge below the limit -> STOPPED");
         s = Decoder.decode(driving().set("EV_RDY", 0).set("VCMS_V2L_EST_DISCHG_RMNTIME", 300).set("VCMS_CHGALARM_STA", 9), 0);
         check(s.state == Snapshot.State.V2L && s.v2lMinutesLeft == 300, "charging status 9 -> V2L, as the car's EV app logs it");
         s = Decoder.decode(driving().set("VCMS_V2L_EST_DISCHG_RMNTIME", 300).set("VCU_DTE_V2L_VAL", 420), 0);

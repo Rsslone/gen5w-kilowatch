@@ -16,7 +16,7 @@ public final class ChargeEnd {
 
     private boolean was;
     private long since;
-
+    private int target = -1;
 
     /** with every reading; the pop-up's text once a charge has ended, else null */
     public String step(Snapshot s) { return step(s, false); }
@@ -24,6 +24,8 @@ public final class ChargeEnd {
     public String step(Snapshot s, boolean plannedPause) {
         if (s.charging) {
             was = true; since = 0; fast = s.fast;
+            int t = s.fast ? s.targetDc : s.targetAc;
+            if (t > 0) target = t;
             return null;
         }
         if (!was) return null;
@@ -33,11 +35,15 @@ public final class ChargeEnd {
         if (s.time - since < SETTLE) return null;
         was = false;
         soc = Level.whole(s.soc);
-        limit = fast ? s.targetDc : s.targetAc;
-        complete = limit > 0 && s.soc >= limit;
-        if (!fast && plannedPause && !s.atTarget()) return "Charging paused at " + soc + "% · Smart Charging";
+        limit = target;
+        // An intentional pause can be within the normal completion tolerance.
+        if (!fast && plannedPause && !s.atTarget()) {
+            complete = false;
+            return "Charging paused at " + soc + "% · Smart Charging";
+        }
+        complete = target > 0 && s.soc >= target - 1.5f;
         if (complete) return (fast ? "Fast charge" : "Charge") + " complete: " + soc + "%.";
-        return (fast ? "Fast charging" : "Charging") + " stopped at " + soc + "%" + (limit > 0 ? " (limit " + limit + "%)" : "")
+        return (fast ? "Fast charging" : "Charging") + " stopped at " + soc + "%" + (target > 0 ? " (limit " + target + "%)" : "")
             + ". Still plugged in.";
     }
 

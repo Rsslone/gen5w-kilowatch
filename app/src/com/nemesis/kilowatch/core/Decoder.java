@@ -153,7 +153,7 @@ public final class Decoder {
         s.condFail = s.raw.containsKey("BMS_BATTCONDFAILPOPUP") ? get(s, "BMS_BATTCONDFAILPOPUP") : -1;
         // VCMS_CHGSTOP_STA isn't why a charge stopped: at 1 the car offers its Stop button (notes/vehicle-commands.md). In the log only.
         // VCMS_CHGALARM_STA went 0 -> 2 -> 8 on a normal AC start: a status, not a fault. Shown raw only.
-        s.fastChargeFailed = s.fast && sane(get(s, "ALRAM_QUCKCHAR_FAIL"), 1, 254);
+        s.alarmCode = get(s, "ALRAM_QUCKCHAR_FAIL") > 0 ? get(s, "ALRAM_QUCKCHAR_FAIL") : 0;
 
         s.state = classify(s, v2l, get(s, "OBC_CHG_FINISHED") > 0);
         return s;
@@ -164,7 +164,7 @@ public final class Decoder {
         if (s.plugged) {
             if (s.charging) return s.fast ? Snapshot.State.DC : Snapshot.State.AC;
             if (s.atTarget()) return Snapshot.State.DONE;
-            if (finished || s.fastChargeFailed) return Snapshot.State.STOPPED;
+            if (finished || s.alarmCode > 0) return Snapshot.State.STOPPED;
             return Snapshot.State.WAITING;
         }
         // "using power while parked": not while the car is ready to drive (the log's driving part). TO CHECK

@@ -3,7 +3,7 @@ package com.nemesis.kilowatch.core;
 import java.util.Calendar;
 import java.util.TimeZone;
 
-/** Both of the owner's slots, including imminent departures that Learn would skip. */
+/** Checks both vehicle departure slots, including departures within the next hour. */
 public final class DepartureSchedule {
     private DepartureSchedule() { }
 

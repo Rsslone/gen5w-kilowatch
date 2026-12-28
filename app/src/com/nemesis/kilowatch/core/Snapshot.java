@@ -62,7 +62,7 @@ public final class Snapshot {
     public int battTempC = Integer.MIN_VALUE;   // lowest battery cell temperature, whole C; MIN_VALUE unknown
     public float coolW = Float.NaN;        // battery cooling (climate compressor) power
     public int condFail = -1;              // BMS_BATTCONDFAILPOPUP as read (meanings not known yet)
-    public boolean fastChargeFailed;
+    public int alarmCode;
 
     /** every raw signal as read, for the Signals page and the log */
     public final Map<String, Integer> raw = new LinkedHashMap<String, Integer>();
