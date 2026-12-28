@@ -179,7 +179,7 @@ public final class Monitor extends Service {
             Sessions.Session a = sessions.missed();   // charged while the head unit was off or asleep
             if (a != null) awaySession = a;
         }
-        openOnPlug(latest, s);
+        Snapshot previous = latest;
         latest = s;
         power.add(s);
         Awake.tick(this, s);
@@ -190,7 +190,7 @@ public final class Monitor extends Service {
         if (CarWriter.goesOn(this, s)) StarKey.toast(this, "Kilowatch: Charging started again after the stop.");
         resumeAfterStop(s);
         chargeEnded(s);
-        geofence(s);
+        geofence(previous, s);
         if (clock) {   // after the place is known
             if (drives == null) drives = new com.nemesis.kilowatch.core.Drives(new FileStore(getFilesDir()));
             drives.keep = getSharedPreferences("settings", MODE_PRIVATE).getBoolean("driveLog", true);
@@ -204,17 +204,15 @@ public final class Monitor extends Service {
         logRaw(s);
     }
 
-    /**
-     * "Open Kilowatch when you plug in" (off by default): on the change from unplugged to plugged in, seen
-     * between two readings in a row, with the head unit's screen on. A plug already in at a start doesn't count.
-     */
-    private void openOnPlug(Snapshot last, Snapshot s) {
-        if (last == null || last.raw.get("STD_CHA") == null) return;   // a plug not read is no plug-out: a dropped reading would open it
-        if (last.plugged || !s.plugged || fast || s.time - last.time > 60000 || s.time < last.time) return;
-        if (!getSharedPreferences("settings", MODE_PRIVATE).getBoolean("openOnPlug", false)) return;
+    /** One launch even when parking and plugging in are observed on the same poll. */
+    private void autoOpen(SharedPreferences p, Snapshot last, Snapshot s, boolean parked) {
+        if (fast) return;
+        boolean pluggedIn = last != null && last.raw.get("STD_CHA") != null && !last.plugged && s.plugged
+            && s.time >= last.time && s.time - last.time <= 60000;
+        if (!(parked && p.getBoolean("openAtPlaces", false)) && !(pluggedIn && p.getBoolean("openOnPlug", false))) return;
         try {
             if (((android.os.PowerManager) getSystemService(POWER_SERVICE)).isScreenOn()) StarKey.open(this, true);
-        } catch (Throwable t) { CarWriter.log(this, "open on plug-in: " + HevSource.root(t)); }
+        } catch (Throwable t) { CarWriter.log(this, "automatic open: " + HevSource.root(t)); }
     }
 
     // ------------------------------------------------------------ places by position
@@ -293,18 +291,20 @@ public final class Monitor extends Service {
         return fence;
     }
 
-    private void geofence(final Snapshot s) {
+    private void geofence(Snapshot previous, final Snapshot s) {
         final SharedPreferences p = getSharedPreferences("settings", MODE_PRIVATE);
         final ChargePlan[] places = Plans.all(this);
         fence(p, s, places);
         if (fixAge() > 15000) {
             try { lastKnown((LocationManager) getSystemService(LOCATION_SERVICE)); } catch (Throwable ignored) { }
         }
-        boolean fresh = fixAge() < 120000;
+        long age = fixAge();
+        boolean fresh = age < 120000;
         final int k = fence.update(fresh ? lat : Double.NaN, fresh ? lon : Double.NaN, accuracy, s.plugged, places);
         if (fence.at != p.getInt("fenceAt", -1) || Float.compare(fence.atKm, p.getFloat("fenceKm", Float.NaN)) != 0)
             p.edit().putInt("fenceAt", fence.at).putFloat("fenceKm", fence.atKm).apply();
         place = fence.at >= 0 ? places[fence.at].name : "";
+        autoOpen(p, previous, s, fence.parkedOnArrival(k, places, s.time, s.raw.get("MICOM_GEAR_P"), age, accuracy));
         if (k < 0) return;
         plugReminder(p, s, places[k].name, k == places.length - 1);
         final ChargePlan want = FullChargeControl.keep(this, places[k]);

@@ -118,6 +118,40 @@ public class CoreTest {
         check(b2 != null && b2.deps[0].same(car.deps[0]) && b2.deps[1].same(car.deps[1]) && "Home".equals(b2.name), "plan: departures saved and read back");
     }
 
+    static void parking() {
+        ChargePlan home = new ChargePlan(), work = new ChargePlan(), gym = new ChargePlan();
+        home.lat = 40; work.lat = 41; gym.lat = 42;
+        home.lon = work.lon = gym.lon = -75;
+        home.radius = work.radius = 100; gym.radius = 250;
+        ChargePlan[] places = {home, work, gym, new ChargePlan()};
+        Geofence g = new Geofence();
+        int k = g.update(40,-75,10,false,places);
+        check(!g.parkedOnArrival(k,places,1000,1,0,10), "parking: already parked at startup");
+        g.parkedOnArrival(-1,places,2000,0,0,10);
+        check(!g.parkedOnArrival(-1,places,3000,1,0,10), "parking: re-parking without arriving");
+        k = g.update(41,-75,10,false,places);
+        check(!g.parkedOnArrival(k,places,4000,0,0,10), "parking: entering Work while driving");
+        check(!g.parkedOnArrival(-1,places,5000,null,0,10), "parking: unknown gear");
+        check(g.parkedOnArrival(-1,places,6000,1,0,10), "parking: opens at Work after shifting to Park");
+        g.parkedOnArrival(-1,places,7000,0,0,10);
+        check(!g.parkedOnArrival(-1,places,8000,1,0,10), "parking: once per visit");
+        k = g.update(43,-75,10,true,places);
+        g.parkedOnArrival(-1,places,9000,0,0,10);
+        check(k == 3 && !g.parkedOnArrival(k,places,10000,1,0,10), "parking: excludes Anywhere else");
+        g.parkedOnArrival(-1,places,11000,0,0,10);
+        g.parkedOnArrival(-1,places,12000,1,40000,10);
+        k = g.update(42.0015,-75,10,false,places);
+        check(g.parkedOnArrival(k,places,20000,1,0,10), "parking: delayed GPS at a custom place uses its larger radius");
+        k = g.update(40,-75,10,false,places);
+        g.parkedOnArrival(k,places,21000,0,0,10);
+        check(!g.parkedOnArrival(-1,places,23000,1,31000,10)
+            && !g.parkedOnArrival(-1,places,24000,1,0,200), "parking: stale or imprecise fix");
+        check(g.parkedOnArrival(-1,places,25000,1,0,10), "parking: a fresh fix confirms the return Home");
+        k = g.update(41,-75,10,false,places);
+        g.parkedOnArrival(k,places,26000,0,0,10);
+        check(!g.parkedOnArrival(-1,places,90000,1,0,10), "parking: no transition across a long sleep");
+    }
+
     static void geofence() {
         ChargePlan home = new ChargePlan(), work = new ChargePlan(), away = new ChargePlan();
         home.name = "Home"; home.lat = 40.7128; home.lon = -74.0060; home.radius = 150;
@@ -1090,9 +1124,11 @@ public class CoreTest {
             for (String k : never) b.set("settings", k, "secret");
             b.set("other", "homeRate", 1f); b.set("plans", "../x", "y");
             check(b.settings.get("settings").size() == 3 && b.settings.get("plans").size() == 2 && b.settings.size() == 2, "backup: only settings on the list, never a password, PIN or link: " + b.settings.get("settings").keySet());
+            b.set("settings", "openAtPlaces", true);
             byte[] z = b.zip();
             check(!new String(z, "ISO-8859-1").contains("secret"), "backup: nor in the file");
             Backup r = Backup.read(z);
+            check(Boolean.TRUE.equals(r.settings.get("settings").get("openAtPlaces")), "backup: parking launch preference");
             check(r.sum() == b.sum() && r.made == b.made && r.version.equals("0.2.0") && r.count(Sessions.LOG) == 300 && r.count(Drives.LOG) == 300 && r.places() == 1 && r.settings.equals(b.settings), "backup: all of it comes back");
             // an empty car, then the same again, then one that has some of it and some of its own
             Mem m = new Mem(); Drives d = new Drives(m);
@@ -2086,6 +2122,7 @@ public class CoreTest {
         offPeakMode();
         tempUnit();
         geofence();
+        parking();
         status();
         mqtt();
         samples();

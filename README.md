@@ -46,6 +46,7 @@
 - While it charges: drag the limit on the bar, tap the kW for the charging speed, or tap the time left to pick when it should be ready
 - One-tap presets, and *100% once* for a trip
 - Settings and prices for each place you charge, sent automatically when you arrive
+- Automatically open Kilowatch at your places when you shift into Park at a saved spot.
 - Up to six time-of-use rates per place
 - V2L: choose the battery level it stops at (20–80%)
 - Utility Mode: run the climate and electronics from the main battery while parked, until you press the power button

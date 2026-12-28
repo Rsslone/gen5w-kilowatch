@@ -4336,11 +4336,15 @@ final class DashView extends View {
         check("When a charge ends", "Finished, or stopped short while still plugged in", sp.getBoolean("chargeEndPopup", true), flip("chargeEndPopup", true));
         final int below = sp.getInt("plugBelow", com.nemesis.kilowatch.core.PlugReminder.DEFAULT_BELOW);
         boolean rem = sp.getBoolean("plugReminder", false), spot = SmartCharge.anySpot(ctx);
-        tick("Plug-in reminder", rem && !spot ? "Not working yet: save a place's spot first (Plan, Edit, then the place)" : "When you arrive at a place and don't plug in",
+        String missingSpot = "Not working yet: save a place's spot first (Plan, Edit, then the place)";
+        tick("Plug-in reminder", rem && !spot ? missingSpot : "When you arrive at a place and don't plug in",
             rem && !spot ? AMBER : DIM, rem, false, flip("plugReminder", false));
         if (rem) spin("Only below", below + "%", new Runnable() { public void run() { prefs().edit().putInt("plugBelow", com.nemesis.kilowatch.core.PlugReminder.level(String.valueOf(below - 5))).apply(); } },
             new Runnable() { public void run() { prefs().edit().putInt("plugBelow", com.nemesis.kilowatch.core.PlugReminder.level(String.valueOf(below + 5))).apply(); } });
         check("Open Kilowatch when you plug in", "If the head unit's screen is on", sp.getBoolean("openOnPlug", false), flip("openOnPlug", false));
+        boolean open = sp.getBoolean("openAtPlaces", false);
+        tick("Open Kilowatch at your places", open && !spot ? missingSpot : "When you arrive and shift into Park",
+            open && !spot ? AMBER : DIM, open, false, flip("openAtPlaces", false));
         endList();
         guide(hmg ? "With HMG-API, a short press of the steering wheel's star key is set in the car's own button settings, where Kilowatch is one of the choices."
             : "The star keys can precondition the battery, open the charge port or open Kilowatch. Opening the car's own button settings turns them off again.", 108);

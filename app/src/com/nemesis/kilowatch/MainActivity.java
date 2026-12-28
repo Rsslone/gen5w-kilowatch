@@ -58,7 +58,7 @@ public final class MainActivity extends Activity {
         if (!kept) keepOn(true);
     }
 
-    /** true when it came up on a plug-in ("Open Kilowatch when you plug in") */
+    /** Automatic open on plug-in or parking. */
     private static boolean byItself(Intent i) { return i != null && i.getBooleanExtra("onPlug", false); }
 
     private boolean kept;

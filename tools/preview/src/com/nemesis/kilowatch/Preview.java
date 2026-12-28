@@ -450,6 +450,15 @@ public final class Preview {
         String[] sec = { "changes", "smart-charging", "keys-and-pop-ups", "rates", "remote-access", "backup", "help" };
         for (int i = 0; i < sec.length; i++) { v.section = i; shot(v, out, "8" + (char) ('a' + i) + "-settings-" + sec[i]); if (i == 0) themed(v, out, "settings"); }
         lists(v, out, "8z-list-"); v.page = 3;
+        v.section = 2;
+        tapOn(v, "Open Kilowatch at your places");
+        say("parking launch toggles independently of plug-in", ctx.getSharedPreferences("settings", 0).getBoolean("openAtPlaces", false)
+            && !ctx.getSharedPreferences("settings", 0).getBoolean("openOnPlug", false));
+        draw(v); // The missing-spot warning can wrap to a second line.
+        v.listY = v.listMax;
+        shot(v, out, "8c4-open-at-places");
+        tapOn(v, "Open Kilowatch at your places");
+        say("parking launch switches back off", !ctx.getSharedPreferences("settings", 0).getBoolean("openAtPlaces", false));
         com.nemesis.kilowatch.core.PackSize.health = 93; v.section = 3; Monitor.latest = Decoder.decode(ac(), now); shot(v, out, "8d1-battery-health");
         ctx.getSharedPreferences("settings", 0).edit().putFloat("packOwn", 65f).apply(); shot(v, out, "8d2-battery-own-size");
         ctx.getSharedPreferences("settings", 0).edit().remove("packOwn").apply(); com.nemesis.kilowatch.core.PackSize.health = 0;
@@ -1008,13 +1017,16 @@ public final class Preview {
         if (SAVE == null || audit > was || SAVE.contains(name)) save(img, new File(dir, name + ".png"));
         // a car's colours have their own dark and light themes (26-day-*, 26-nebula-*)
         if (LOOK == null || name.startsWith("26-") || CcncLook.now != null || v.pixelMode || v.height != 720 || v.width != 1920 || name.startsWith("0")) return;
+        boolean atEnd = v.page == 3 && v.listMax > 0 && v.listY >= v.listMax;
         for (String id : LOOK.split(",")) {   // every screen in ccNC's look too, then as it was: the taps that follow use this frame's targets
             CcncLook.Theme l = CcncLook.builtIn(id, 0);
             if (l.wall != null) l.picture = sky(false);
             CcncLook.use(l); v.restyle();
+            if (atEnd) { draw(v); v.listY = v.listMax; } // ccNC's bars leave less room for the list
             shot(v, dir, "look-" + id + "-" + name);
         }
         CcncLook.use(null); v.restyle();
+        if (atEnd) { draw(v); v.listY = v.listMax; }
         draw(v);   // never on img again: it's still being written
     }
 
