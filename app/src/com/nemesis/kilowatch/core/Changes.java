@@ -79,6 +79,19 @@ public final class Changes {
         return w == null ? "—" : ChargePlan.clock(w[0]) + " – " + ChargePlan.clock(w[1]);
     }
 
+    /**
+     * What the car made of the off-peak hours sent to it. Some cars keep one window for all days and give the weekend's
+     * back as nothing but zeros (an EV6, #81): with the same hours sent for both, that's all of it taken.
+     */
+    public static String offPeakSaid(ChargePlan sent, ChargePlan got) {
+        boolean week = Arrays.equals(got.weekday, sent.weekday);
+        if (week && Arrays.equals(got.weekend, sent.weekend)) return "Off-peak hours set";
+        if (week && got.weekend != null && got.weekend[0] == 0 && got.weekend[1] == 0)
+            return Arrays.equals(sent.weekend, sent.weekday) ? "Off-peak hours set"
+                : "Sent off-peak hours; the car took " + window(got.weekday) + ", but shows none for weekends";
+        return "Sent off-peak hours; the car shows weekdays " + window(got.weekday) + ", weekends " + window(got.weekend);
+    }
+
     public static String dep(ChargePlan.Departure d) {
         if (!d.on) return "Off";
         return ChargePlan.clock(d.minutes) + " · " + d.days()

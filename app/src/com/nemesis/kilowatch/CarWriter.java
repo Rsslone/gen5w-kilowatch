@@ -111,12 +111,11 @@ final class CarWriter {
             int[] timing = now.groups.get("getRealSchedInfo");
             if (scheduledDeparture) log(c, "schedule readback: saved " + Arrays.toString(got.econArray())
                 + ", timer " + Arrays.toString(timing) + ", charging " + now.charging);
-            if (got.offPeakMode == to.offPeakMode && Arrays.equals(got.weekday, to.weekday) && Arrays.equals(got.weekend, to.weekend))
-                out.add("Off-peak hours set");
-            else if (sharedWindowConfirmed(to, got, timing))
+            if (sharedWindowConfirmed(to, got, timing))
                 out.add("Off-peak hours set (shared window " + Changes.window(to.weekday) + " confirmed)");
             else if (scheduledDeparture && sharedHoursMatch(to, got))
                 out.add("Off-peak hours set (saved " + Changes.window(to.weekday) + ")");
+            else if (got.offPeakMode == to.offPeakMode) out.add(Changes.offPeakSaid(to, got));
             else out.add("Sent off-peak hours; the car shows " + ChargePlan.modeName(got.offPeakMode)
                 + ", weekdays " + Changes.window(got.weekday) + ", weekends " + Changes.window(got.weekend));
         }

@@ -1890,6 +1890,15 @@ public class CoreTest {
 
     /** the schedule Smart charging and other apps share (core/Handover) */
     static void handover() {
+        ChargePlan sent = new ChargePlan(), got = new ChargePlan();
+        sent.weekday = new int[] { 260, 540 }; sent.weekend = new int[] { 260, 540 };
+        got.weekday = new int[] { 260, 540 }; got.weekend = new int[] { 0, 0 };
+        String same = Changes.offPeakSaid(sent, got);
+        sent.weekend = new int[] { 0, 420 };
+        String apart = Changes.offPeakSaid(sent, got);
+        got.weekday = new int[] { 0, 360 };
+        check(same.equals("Off-peak hours set") && apart.startsWith("Sent") && apart.contains("none for weekends") && Changes.offPeakSaid(sent, got).contains("the car shows weekdays 12:00 AM"),
+            "off-peak read back: one window for all days (#81), one the car didn't take: " + apart);
         int[] z = new int[12], zd = new int[28], e = { 23, 0, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
         check(Handover.unread(z, zd, false, 1000) && Handover.unread(z, zd, false, 900000), "zeros with the car off: never a schedule");
         check(!Handover.unread(e, zd, false, 1000), "one schedule set: read");
