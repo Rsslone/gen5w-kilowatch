@@ -43,6 +43,10 @@ public final class MainActivity extends Activity {
 
     /** the page asked for: a held star key opens the keys' (StarKey.Held), "Open Energy" the Energy page */
     private void keys(Intent i) {
+        if (i != null && i.getBooleanExtra("arrival", false)) {
+            view.openOnArrival();
+            return;
+        }
         boolean energy = i != null && i.getBooleanExtra("energy", false);
         if (i == null || !energy && !i.getBooleanExtra("keys", false)) return;
         if (energy && view.page == 4) return;

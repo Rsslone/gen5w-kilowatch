@@ -1018,6 +1018,28 @@ final class DashView extends View {
         }
     }
 
+    private static final String[] ARRIVAL_PAGES = { "Home", "Drives", "Tonight's Plan" };
+
+    private int arrivalPage() {
+        int page = prefs().getInt("arrivalPage", 0);
+        return page >= 0 && page < ARRIVAL_PAGES.length ? page : 0;
+    }
+
+    void openOnArrival() {
+        int destination = arrivalPage();
+        go(destination == 1 ? 2 : 0);
+        if (destination == 1) {
+            showDrives = true;
+            showTrips = false;
+        } else if (destination == 2) {
+            Snapshot s = Monitor.latest;
+            forecast = null;
+            tonightOpen = SmartCharge.vehicleHours(getContext(), s) || (previewing(s)
+                ? forecast(s).picture != null : SmartCharge.tonight(getContext()) != null);
+        }
+        invalidate();
+    }
+
     /** a tab from its start, with nothing open on it */
     void go(int tab) {
         page = tab;
@@ -4607,6 +4629,9 @@ final class DashView extends View {
         boolean open = sp.getBoolean("openAtPlaces", false);
         tick("Open Kilowatch at your places", open && !spot ? missingSpot : "When you arrive and shift into Park",
             open && !spot ? AMBER : DIM, open, false, flip("openAtPlaces", false));
+        if (open) segments("Open to", ARRIVAL_PAGES, arrivalPage(), new Choice() {
+            public void pick(int k) { prefs().edit().putInt("arrivalPage", k).apply(); }
+        });
         endList();
         guide(hmg ? "With HMG-API, a short press of the steering wheel's star key is set in the car's own button settings, where Kilowatch is one of the choices."
             : "The star keys can precondition the battery, open the charge port or open Kilowatch. Opening the car's own button settings turns them off again.", 108);

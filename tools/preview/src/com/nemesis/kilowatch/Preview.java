@@ -457,6 +457,17 @@ public final class Preview {
         draw(v); // The missing-spot warning can wrap to a second line.
         v.listY = v.listMax;
         shot(v, out, "8c4-open-at-places");
+        tapOn(v, "Drives");
+        v.showTrips = true;
+        v.openOnArrival();
+        say("parking opens Drives instead of Trips", v.page == 2 && v.showDrives && !v.showTrips);
+        v.go(3); v.section = 2;
+        tapOn(v, "Tonight's Plan");
+        v.openOnArrival();
+        say("parking without a plan opens Home", v.page == 0 && !v.tonightOpen);
+        say("parking destination saved", ctx.getSharedPreferences("settings", 0).getInt("arrivalPage", 0) == 2);
+        ctx.getSharedPreferences("settings", 0).edit().remove("arrivalPage").apply();
+        v.go(3); v.section = 2;
         tapOn(v, "Open Kilowatch at your places");
         say("parking launch switches back off", !ctx.getSharedPreferences("settings", 0).getBoolean("openAtPlaces", false));
         com.nemesis.kilowatch.core.PackSize.health = 93; v.section = 3; Monitor.latest = Decoder.decode(ac(), now); shot(v, out, "8d1-battery-health");
@@ -535,6 +546,11 @@ public final class Preview {
                 jp.departure, null, jp, java.util.TimeZone.getDefault());
             tn.warm = true; tn.warmTemp = 16;
             SmartCharge.showTonight(tn);
+            ctx.getSharedPreferences("settings", 0).edit().putInt("arrivalPage", 2).apply();
+            v.openOnArrival();
+            say("parking opens the available plan over Home", v.page == 0 && v.tonightOpen);
+            v.tonightOpen = false;
+            ctx.getSharedPreferences("settings", 0).edit().remove("arrivalPage").apply();
             k.setTimeInMillis(jp.start);
             jp.startMin = (k.get(java.util.Calendar.HOUR_OF_DAY) * 60 + k.get(java.util.Calendar.MINUTE)) / 10 * 10;
             v.page = 3; v.section = 1; v.learned = null; shot(v, out, "8b3-smart-charging-tonight");

@@ -212,9 +212,12 @@ public final class Monitor extends Service {
         if (fast) return;
         boolean pluggedIn = last != null && last.raw.get("STD_CHA") != null && !last.plugged && s.plugged
             && s.time >= last.time && s.time - last.time <= 60000;
-        if (!(parked && p.getBoolean("openAtPlaces", false)) && !(pluggedIn && p.getBoolean("openOnPlug", false))) return;
+        boolean arrival = parked && p.getBoolean("openAtPlaces", false);
+        if (!arrival && !(pluggedIn && p.getBoolean("openOnPlug", false))) return;
         try {
-            if (((android.os.PowerManager) getSystemService(POWER_SERVICE)).isScreenOn()) StarKey.open(this, true);
+            if (!((android.os.PowerManager) getSystemService(POWER_SERVICE)).isScreenOn()) return;
+            if (arrival) StarKey.openOnArrival(this);
+            else StarKey.open(this, true);
         } catch (Throwable t) { CarWriter.log(this, "automatic open: " + HevSource.root(t)); }
     }
 
