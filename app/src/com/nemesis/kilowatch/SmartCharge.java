@@ -74,6 +74,24 @@ final class SmartCharge {
 
     private static volatile boolean busy;
     private static long pendingAt;          // an arrival's plan, due then
+    private static long lastOutOfPark, parkRequest;
+
+    // A car already in Park at startup isn't an arrival. Allow a late Home fix or place write.
+    private static boolean parkDue(Snapshot s) {
+        Integer gear = s.raw.get("MICOM_GEAR_P");
+        if (s.plugged || s.fast || s.asleep) {
+            lastOutOfPark = parkRequest = 0;
+        } else if (Integer.valueOf(0).equals(gear)) {
+            lastOutOfPark = s.time;
+            parkRequest = 0;
+        } else if (s.park && lastOutOfPark != 0) {
+            long age = s.time - lastOutOfPark;
+            lastOutOfPark = 0;
+            if (age >= 0 && age <= 30000) parkRequest = s.time;
+        }
+        return s.park && parkRequest != 0 && s.time >= parkRequest && s.time - parkRequest <= 30000;
+    }
+
     private static String lastWhere = "";
     private static long restoreTried;
 
@@ -189,6 +207,7 @@ final class SmartCharge {
     /** every sample, from Monitor */
     static void step(Context c, Snapshot s) {
         SharedPreferences p = prefs(c);
+        boolean atPark = parkDue(s);
         boolean checking = checkingScheduleUnplug(p, s);
         if (Float.isNaN(s.soc) || s.asleep) return;
         if (active == null) active = load(p);
@@ -220,6 +239,7 @@ final class SmartCharge {
         int pend = pending(p);
         String at = p.getString("smartPlace", "");
         String skip = p.getString("smartSkip", "");
+        if (!s.plugged && !holdsAt(c, where) && p.contains("smartInputs")) p.edit().remove("smartInputs").apply();
         if (!skip.isEmpty() && !s.plugged && !skip.equals(where)) { p.edit().remove("smartSkip").apply(); skip = ""; }
         if (pend == 0 && !busy && p.getBoolean("smartBack", false)) p.edit().remove("smartBack").apply();
         if (pend == 0 && !busy && p.getBoolean("smartOffAfter", false)) changesOff(c, p);
@@ -265,6 +285,18 @@ final class SmartCharge {
         if (!watchFloor && p.contains("smartBelow")) p.edit().remove("smartBelow").apply();
         if (watchFloor && s.soc < floor(c) && !p.contains("smartBelow")) p.edit().putBoolean("smartBelow", true).apply();
         boolean crossed = watchFloor && s.soc >= floor(c) && p.contains("smartBelow");
+        // Use the same planner as plug-in, after any saved-place commands have settled.
+        // Charge Now and temporary profiles remain plug-in actions.
+        if (atPark && scheduledHome && own && skip.isEmpty() && CarWriter.allowed(c)
+                && pend == 0 && !busy && !Monitor.sendingPlace && paused(c, where) == null) {
+            ChargePlan car = ChargePlan.fromCar(s);
+            long next = DepartureSchedule.next(car, s.time, TimeZone.getDefault());
+            if (next == DepartureSchedule.UNAVAILABLE || !car.hasOffPeak()
+                    || car.offPeakMode < 0 || car.offPeakMode > 3 || s.targetAc <= 0 || Float.isNaN(rate(c, where))) return;
+            parkRequest = 0;
+            if (next > 0 || fallback(c) == HOLD) plan(c, s, where, SCHED | LIMIT);
+            return;
+        }
         if (homeAc
                 && (scheduledHome || p.contains("smartInputs")) && (pend == 0 || at.equals(where))) {
             if (busy || Monitor.sendingPlace) return;
@@ -586,7 +618,7 @@ final class SmartCharge {
                         reason = "Too little time for a hold · using the car’s schedule";
                     }
                 }
-                if (hold != null && !beforeFloor && preview == null && s.plugged) {
+                if (hold != null && !beforeFloor && preview == null) {
                     SharedPreferences p = prefs(c);
                     long elapsed = s.time - p.getLong("smartHoldRestoredAt", 0);
                     boolean rapid = elapsed >= 0 && elapsed < REARM_MS
@@ -608,7 +640,10 @@ final class SmartCharge {
                     preview.reason = reason != null ? reason : "No departure within 24 hours · "
                         + (n == HOLD ? "Hold and Wait" : n < 0 ? "Charge Now" : Plans.preset(c, n).name);
                 } else if (reason != null) status = reason;
-                else if (s.plugged) applyFallback(c, where, car, n, hold);
+                else if (s.plugged || hold != null) {
+                    if (!s.plugged) prefs(c).edit().putString("smartInputs", scheduleInputs(c, car)).apply();
+                    applyFallback(c, where, car, n, hold);
+                }
                 return;
             }
         }
@@ -749,6 +784,7 @@ final class SmartCharge {
                     SharedPreferences p = prefs(c);
                     SharedPreferences.Editor e = p.edit();
                     if (fPlan != null) {
+                        if (!s.plugged && schedule) e.putString("smartInputs", scheduleInputs(c, car));
                         if (!p.contains("smartPrev")) e.putString("smartPrev", prev(car));
                         e.putString("smartSched", prev(want)).remove("smartSeen").remove("smartHands");
                     }

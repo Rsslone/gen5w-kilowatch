@@ -2972,6 +2972,14 @@ final class DashView extends View {
             ? " · " + Changes.window(plan.effective) : "");
     }
 
+    private void scheduleState(PlanStatus check, boolean preview) {
+        if (!SmartCharge.scheduled(getContext())) return;
+        boolean set = !preview && (check.hours == PlanStatus.Hours.SAVED || check.hours == PlanStatus.Hours.CONFIRMED);
+        boolean unknown = !preview && check.expected != null && check.hours == PlanStatus.Hours.UNKNOWN;
+        text(set ? "Schedule set" : unknown ? "Unconfirmed" : "Schedule not set",
+            340, 642, 25, set ? GREEN : AMBER, medium, Paint.Align.LEFT);
+    }
+
     private void holdSheet(Tonight t, boolean preview, boolean unplugged, boolean charging) {
         smartMark(370, 108, 64, true);
         text("Hold and Wait", 418, 102, 34, TEXT, medium, Paint.Align.LEFT);
@@ -2995,9 +3003,9 @@ final class DashView extends View {
             text(times[i], 688, y + 44, 29, TEXT, medium, Paint.Align.LEFT);
             text(details[i], 688, y + 84, 24, DIM, regular, Paint.Align.LEFT);
         }
-        String warning = charging && !preview ? "The car reports charging. Check that it stops after the window."
+        String warning = charging && !preview ? "Charging now. Check that it stops after the window."
             : "The head unit must wake to replace the temporary window.";
-        text(warning,340,638,25,AMBER,regular,Paint.Align.LEFT);
+        text(warning,SmartCharge.scheduled(getContext()) ? 593 : 340,638,25,AMBER,regular,Paint.Align.LEFT);
     }
 
     private void vehicleHoursSheet(Snapshot s) {
@@ -3067,9 +3075,11 @@ final class DashView extends View {
         }
         if (t != null && t.holdUntil > 0) {
             holdSheet(t, estimate != null, unplugged, snap != null && snap.charging);
+            scheduleState(check, estimate != null);
             return;
         }
         if (t == null) {
+            scheduleState(check, true);
             text("Tonight", 340, 100, 32, TEXT, light, Paint.Align.LEFT);
             String info = estimate != null ? (unplugged ? "Home preview · " : "") + estimate.reason : smartStatus();
             wrap(info.isEmpty() ? "No active plan." : info, 340, 160, 1200, 26, DIM);
@@ -3165,8 +3175,10 @@ final class DashView extends View {
             text("now", x, top1 - 16, 24, CYAN, medium, Paint.Align.CENTER);
         }
 
+        boolean proposed = SmartCharge.scheduled(getContext()) && (estimate != null
+            || check.hours != PlanStatus.Hours.SAVED && check.hours != PlanStatus.Hours.CONFIRMED);
         String times = t.start < 0 ? "No charge needed tonight." :
-            (unplugged ? "If you plug in now at Home, charge from " : "Charging from ") + Format.clock(t.start)
+            (proposed ? "Proposed charging from " : unplugged ? "If you plug in now at Home, charge from " : "Charging from ") + Format.clock(t.start)
                 + " to about " + Format.clock(t.end);
         if (t.minimumAt > 0) times = "Reach " + t.minimum + "% around " + Format.clock(t.minimumAt)
             + "  ·  Resume around " + Format.clock(t.start) + "  ·  Finish around " + Format.clock(t.end);
@@ -3185,7 +3197,14 @@ final class DashView extends View {
         else if (t.minimum > 0 && snap != null && snap.charging && snap.time < t.start)
             detail = "The car still reports charging. Check that it pauses.";
         if (t.kwGuess) detail += " Times assume " + Format.num(t.kw,1) + " kW.";
-        text(fitW(detail,1030,24),340,642,24,DIM,regular,Paint.Align.LEFT);
+        if (SmartCharge.scheduled(getContext())) {
+            scheduleState(check, estimate != null);
+            if (check.configuredChanged && estimate == null) detail = "The vehicle’s hours differ from this plan.";
+            else if (estimate == null && check.hours == PlanStatus.Hours.UNKNOWN) detail = "Waiting for the vehicle’s saved charging hours.";
+            else if (unplugged && t.minimumAt == 0) detail = "Preview only · Check again after parking or plugging in.";
+            else if (!proposed && snap != null && !snap.plugged) detail = "Unplugged · Hours saved in the vehicle.";
+            text(fitW(detail,785,24),593,642,24,DIM,regular,Paint.Align.LEFT);
+        } else text(fitW(detail,1030,24),340,642,24,DIM,regular,Paint.Align.LEFT);
     }
 
     private final java.util.HashMap<String, Shader> sheetShaders = new java.util.HashMap<String, Shader>();

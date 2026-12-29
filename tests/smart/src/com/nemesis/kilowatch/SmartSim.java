@@ -872,8 +872,39 @@ public class SmartSim {
         HevSource.f.put("TARGET_SOC_SLOW",160);
         HevSource.scheduleReply = new int[]{1,4,40,1,6,50,123,0,1};
         int before = HevSource.sent.size();
+        HevSource.f.put("MICOM_GEAR_P", 0);
+        SmartCharge.step(c, snap(t-90000,65,false));
+        HevSource.f.put("MICOM_GEAR_P", 1);
+        SmartCharge.step(c, snap(t-85000,65,false));
+        settle();
+        check(econ()[8] == 3, "pre-plug schedule saved");
+        Monitor.place = "";
+        HevSource.f.put("MICOM_GEAR_P", 0);
+        SmartCharge.step(c, snap(t-80000,65,false));
+        settle();
+        check(Arrays.equals(econ(),original) && SmartCharge.pending(sp)==0 && !sp.contains("smartInputs"),
+            "leaving without plugging in restores original hours");
+        Monitor.place = "Home";
+        before = HevSource.sent.size();
+        HevSource.f.put("MICOM_GEAR_P", 1);
+        SmartCharge.step(c, snap(t-20000,65,false));
+        HevSource.f.put("MICOM_GEAR_P", 0);
+        SmartCharge.step(c, snap(t-10000,65,false));
+        settle();
+        check(HevSource.sent.size() == before, "no departure write on parked startup or approach");
+        HevSource.f.put("MICOM_GEAR_P", 1);
+        Monitor.sendingPlace = true;
+        SmartCharge.step(c, snap(t-5000,65,false));
+        check(HevSource.sent.size() == before, "Park waits for place settings");
+        Monitor.sendingPlace = false;
+        SmartCharge.step(c, snap(t-4000,65,false));
+        settle();
+        check(HevSource.sent.size() == before+1 && econ()[8] == 3 && SmartCharge.active != null,
+            "shift to Park schedules while unplugged");
+        HevSource.f.remove("MICOM_GEAR_P");
         SmartCharge.step(c, snap(t,65,true));
         settle();
+        check(HevSource.sent.size()==before+1, "plug-in keeps the schedule set in Park without rewriting");
         check(Arrays.equals(econ(),new int[]{4,5,9,0,0,0,0,0,3,0,0,0}), "Sunday readback saves 04:50-09:00");
         PlanStatus status = SmartCharge.live(c,snap(t+4100,65,true));
         check(status.waiting && status.hours == PlanStatus.Hours.SAVED && Arrays.equals(status.effective, new int[]{290,400})
