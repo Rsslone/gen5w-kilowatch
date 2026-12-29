@@ -10,7 +10,9 @@
 
 **Learn** It uses your history of plug-ins and departures of your saved places to estimate your departure times. 
 
-**Departure Schedule** uses the departure schedule in your cars on-board settings while at home.
+**Departure Schedule** uses the car’s two departure slots at Home. When Kilowatch sees you shift into Park, it calculates the plan and can save delayed charging hours or a temporary hold before you plug in. If it misses the shift, it still plans at plug-in. Charge Now and Specific Profile wait for plug-in.
+
+Tonight’s Plan shows **Schedule set** when the saved hours and mode match the plan. **Schedule not set** means the plan is a preview or the saved settings differ. **Unconfirmed** means the car has not reported enough information to check. Saved hours alone cannot guarantee charging will start or stop.
 
 ## Restoring your settings
 
