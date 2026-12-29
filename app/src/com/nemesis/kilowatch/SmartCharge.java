@@ -294,6 +294,7 @@ final class SmartCharge {
             if (next == DepartureSchedule.UNAVAILABLE || !car.hasOffPeak()
                     || car.offPeakMode < 0 || car.offPeakMode > 3 || s.targetAc <= 0 || Float.isNaN(rate(c, where))) return;
             parkRequest = 0;
+            restoreTried = 0; // A previous visit must not delay restoration if we leave without plugging in.
             if (next > 0 || fallback(c) == HOLD) plan(c, s, where, SCHED | LIMIT);
             return;
         }
