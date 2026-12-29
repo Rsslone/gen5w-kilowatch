@@ -526,7 +526,13 @@ public final class Monitor extends Service {
         boolean stopped = CarWriter.stopped(this);
         try { StarKey.chargeEnded(this, chargeEnd, stopped); CcncOffer.ended(this, chargeEnd, stopped); } catch (RuntimeException ignored) { }   // an extra: never at the readings' cost
         if (stopped || plan.offPeakWait) return;
-        if (!getSharedPreferences("settings", Context.MODE_PRIVATE).getBoolean("chargeEndPopup", true)) return;
+        SharedPreferences settings = getSharedPreferences("settings", Context.MODE_PRIVATE);
+        if (!waiting && !fast && settings.getBoolean("openOnEnd", false)) {
+            try {
+                if (((android.os.PowerManager) getSystemService(POWER_SERVICE)).isScreenOn()) StarKey.openOnEnd(this);
+            } catch (Throwable t) { CarWriter.log(this, "open on charge end: " + HevSource.root(t)); }
+        }
+        if (!settings.getBoolean("chargeEndPopup", true)) return;
         chargeNotice(msg, s, waiting);
         // a toast lasts about 3.5 s; sent twice in a row it stays up about 7 s
         StarKey.toast(this, "Kilowatch: " + msg);

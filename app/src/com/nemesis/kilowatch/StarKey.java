@@ -149,6 +149,10 @@ public final class StarKey extends BroadcastReceiver {
         c.startActivity(screen(c).putExtra("onPlug", onPlug));
     }
 
+    static void openOnEnd(Context c) {
+        c.startActivity(screen(c).putExtra("onPlug", true).putExtra("chargeEnd", true));
+    }
+
     static void openOnArrival(Context c) {
         c.startActivity(screen(c).putExtra("onPlug", true).putExtra("arrival", true));
     }

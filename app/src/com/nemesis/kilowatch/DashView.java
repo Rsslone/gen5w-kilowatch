@@ -1018,20 +1018,19 @@ final class DashView extends View {
         }
     }
 
-    private static final String[] ARRIVAL_PAGES = { "Home", "Drives", "Tonight's Plan" };
+    // Keep the existing Tonight's Plan value. The former Drives selection falls back to Overview.
+    private boolean arrivalPlan() { return prefs().getInt("arrivalPage", 0) == 2; }
 
-    private int arrivalPage() {
-        int page = prefs().getInt("arrivalPage", 0);
-        return page >= 0 && page < ARRIVAL_PAGES.length ? page : 0;
+    void openOnEnd() {
+        boolean sessions = prefs().getBoolean("endSessions", false);
+        go(sessions ? 2 : 0);
+        if (sessions) showDrives = showTrips = false;
+        invalidate();
     }
 
     void openOnArrival() {
-        int destination = arrivalPage();
-        go(destination == 1 ? 2 : 0);
-        if (destination == 1) {
-            showDrives = true;
-            showTrips = false;
-        } else if (destination == 2) {
+        go(0);
+        if (arrivalPlan()) {
             Snapshot s = Monitor.latest;
             forecast = null;
             tonightOpen = SmartCharge.vehicleHours(getContext(), s) || (previewing(s)
@@ -3571,6 +3570,11 @@ final class DashView extends View {
         chip("Drives", 858, 40, 994, 102, showDrives && !showTrips, new Runnable() { public void run() { showDrives = true; showTrips = false; drivesFrom = 0; } });
         chip("Trips", 1006, 40, 1130, 102, showDrives && showTrips, new Runnable() { public void run() { showDrives = showTrips = true; } });
         if (showDrives) { if (showTrips) trips(); else drives(); return; }
+        // A stopped session may still resume. Show it without closing it or adding it to monthly totals.
+        Snapshot latest = Monitor.latest;
+        Sessions.Session pending = Monitor.sessions == null ? null : Monitor.sessions.current();
+        if (h != null && pending != null && latest != null && latest.plugged && !latest.charging
+                && (h.isEmpty() || h.get(h.size() - 1).start != pending.start)) h.add(pending);
         if (h == null || h.isEmpty()) {
             text("None yet: sessions show here once the car has charged.", 700, 150, 26, DIM, regular, Paint.Align.LEFT);
             return;
@@ -4617,7 +4621,6 @@ final class DashView extends View {
         keyItem("Head unit star key", StarKey.headUnit(), StarKey.headPending, StarKey.STUCK_MS, StarKey.headSaid, StarKey.headSaidAt, false, StarKey.hold(ctx, false), sub(1));
         keyItem("Steering wheel star key", StarKey.wheel(), StarKey.wheelPending, StarKey.WHEEL_STUCK_MS, StarKey.wheelSaid, StarKey.wheelSaidAt, hmg, StarKey.hold(ctx, true), sub(2));
         heading("Pop-ups");
-        check("When a charge ends", "Finished, or stopped short while still plugged in", sp.getBoolean("chargeEndPopup", true), flip("chargeEndPopup", true));
         final int below = sp.getInt("plugBelow", com.nemesis.kilowatch.core.PlugReminder.DEFAULT_BELOW);
         boolean rem = sp.getBoolean("plugReminder", false), spot = SmartCharge.anySpot(ctx);
         String missingSpot = "Not working yet: save a place's spot first (Plan, Edit, then the place)";
@@ -4625,12 +4628,17 @@ final class DashView extends View {
             rem && !spot ? AMBER : DIM, rem, false, flip("plugReminder", false));
         if (rem) spin("Only below", below + "%", new Runnable() { public void run() { prefs().edit().putInt("plugBelow", com.nemesis.kilowatch.core.PlugReminder.level(String.valueOf(below - 5))).apply(); } },
             new Runnable() { public void run() { prefs().edit().putInt("plugBelow", com.nemesis.kilowatch.core.PlugReminder.level(String.valueOf(below + 5))).apply(); } });
-        check("Open Kilowatch when you plug in", "If the head unit's screen is on", sp.getBoolean("openOnPlug", false), flip("openOnPlug", false));
         boolean open = sp.getBoolean("openAtPlaces", false);
-        tick("Open Kilowatch at your places", open && !spot ? missingSpot : "When you arrive and shift into Park",
+        tick("Open at your places", open && !spot ? missingSpot : "When you arrive and shift into Park",
             open && !spot ? AMBER : DIM, open, false, flip("openAtPlaces", false));
-        if (open) segments("Open to", ARRIVAL_PAGES, arrivalPage(), new Choice() {
-            public void pick(int k) { prefs().edit().putInt("arrivalPage", k).apply(); }
+        if (open) segments("Open to", new String[] { "Overview", "Tonight's Plan" }, arrivalPlan() ? 1 : 0, new Choice() {
+            public void pick(int k) { prefs().edit().putInt("arrivalPage", k == 1 ? 2 : 0).apply(); }
+        });
+        check("Open on plug-in", "If the head unit's screen is on", sp.getBoolean("openOnPlug", false), flip("openOnPlug", false));
+        boolean end = sp.getBoolean("openOnEnd", false);
+        check("Open on charge end", "Finished, or stopped short while still plugged in", end, flip("openOnEnd", false));
+        if (end) segments("Open to", new String[] { "Overview", "Charge Sessions" }, sp.getBoolean("endSessions", false) ? 1 : 0, new Choice() {
+            public void pick(int k) { prefs().edit().putBoolean("endSessions", k == 1).apply(); }
         });
         endList();
         guide(hmg ? "With HMG-API, a short press of the steering wheel's star key is set in the car's own button settings, where Kilowatch is one of the choices."

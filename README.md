@@ -15,7 +15,7 @@
 - Shows your own car: Ioniq 5, Ioniq 6 or EV6, in its own color
 - Stop a charge and start it again with one button (DC: stop only, above 50%)
 - Open and close the charge port in Park
-- Pop-up when a charge ends, and an optional reminder to plug in
+- Open Overview or Charge Sessions when charging ends, and optionally get a reminder to plug in
 - Charges that happen while the car is off are logged too
 
 **Smart charging** ([how it works](docs/smart-charging.md))
@@ -46,7 +46,7 @@
 - While it charges: drag the limit on the bar, tap the kW for the charging speed, or tap the time left to pick when it should be ready
 - One-tap presets, and *100% once* for a trip
 - Settings and prices for each place you charge, sent automatically when you arrive
-- Open Home, Drives or Tonight’s Plan when you arrive at a saved spot and shift into Park. If there’s no plan, Kilowatch opens Home.
+- Open Overview or Tonight’s Plan when you arrive at a saved spot and shift into Park. If there’s no plan, Kilowatch opens Overview.
 - Up to six time-of-use rates per place
 - V2L: choose the battery level it stops at (20–80%)
 - Utility Mode: run the climate and electronics from the main battery while parked, until you press the power button

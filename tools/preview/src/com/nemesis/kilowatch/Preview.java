@@ -451,24 +451,36 @@ public final class Preview {
         for (int i = 0; i < sec.length; i++) { v.section = i; shot(v, out, "8" + (char) ('a' + i) + "-settings-" + sec[i]); if (i == 0) themed(v, out, "settings"); }
         lists(v, out, "8z-list-"); v.page = 3;
         v.section = 2;
-        tapOn(v, "Open Kilowatch at your places");
+        tapOn(v, "Open at your places");
         say("parking launch toggles independently of plug-in", ctx.getSharedPreferences("settings", 0).getBoolean("openAtPlaces", false)
             && !ctx.getSharedPreferences("settings", 0).getBoolean("openOnPlug", false));
         draw(v); // The missing-spot warning can wrap to a second line.
         v.listY = v.listMax;
         shot(v, out, "8c4-open-at-places");
-        tapOn(v, "Drives");
-        v.showTrips = true;
+        ctx.getSharedPreferences("settings", 0).edit().putInt("arrivalPage", 1).apply();
         v.openOnArrival();
-        say("parking opens Drives instead of Trips", v.page == 2 && v.showDrives && !v.showTrips);
+        say("old Drives destination opens Overview", v.page == 0 && !v.tonightOpen);
         v.go(3); v.section = 2;
         tapOn(v, "Tonight's Plan");
         v.openOnArrival();
         say("parking without a plan opens Home", v.page == 0 && !v.tonightOpen);
         say("parking destination saved", ctx.getSharedPreferences("settings", 0).getInt("arrivalPage", 0) == 2);
+        v.go(3); v.section = 2;
+        tapOn(v, "Open on charge end");
+        v.openOnEnd();
+        say("charge end defaults to Overview", v.page == 0 && !v.tonightOpen);
+        v.go(3); v.section = 2;
+        tapOn(v, "Charge Sessions");
+        draw(v); v.listY = v.listMax;
+        shot(v, out, "8c5-charge-end");
+        v.showDrives = v.showTrips = true;
+        v.openOnEnd();
+        say("charge end opens Charges", v.page == 2 && !v.showDrives && !v.showTrips);
+        say("arrival choice independent of charge end", ctx.getSharedPreferences("settings", 0).getInt("arrivalPage", 0) == 2);
+        ctx.getSharedPreferences("settings", 0).edit().remove("openOnEnd").remove("endSessions").apply();
         ctx.getSharedPreferences("settings", 0).edit().remove("arrivalPage").apply();
         v.go(3); v.section = 2;
-        tapOn(v, "Open Kilowatch at your places");
+        tapOn(v, "Open at your places");
         say("parking launch switches back off", !ctx.getSharedPreferences("settings", 0).getBoolean("openAtPlaces", false));
         com.nemesis.kilowatch.core.PackSize.health = 93; v.section = 3; Monitor.latest = Decoder.decode(ac(), now); shot(v, out, "8d1-battery-health");
         ctx.getSharedPreferences("settings", 0).edit().putFloat("packOwn", 65f).apply(); shot(v, out, "8d2-battery-own-size");
