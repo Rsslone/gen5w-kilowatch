@@ -49,6 +49,44 @@ final class FullChargeControl {
         if (back != null) send(c, back, f.note);
     }
 
+    /** a full charge asked for or under way */
+    static synchronized boolean left(Context c) { FullCharge f = get(c); return f.once || f.active(); }
+
+    /**
+     * Changes are going off: the limits from before a full charge back, and forgotten only once the car shows them.
+     * Limits that aren't the full charge's any more were changed since, and stay. On a worker thread (SmartCharge). True when done.
+     */
+    static boolean putBack(Context c) {
+        ChargePlan up = null, back = null;
+        synchronized (FullChargeControl.class) {
+            FullCharge f = get(c);
+            if (f.active()) { up = f.raise(); back = f.back(); }
+        }
+        if (up != null) {   // not under the lock: the car takes seconds to answer, and the screen asks for the state on every frame
+            HevSource car = new HevSource();
+            if (!car.connect()) return false;
+            ChargePlan now = ChargePlan.fromCar(com.nemesis.kilowatch.core.Decoder.decode(car, System.currentTimeMillis()));
+            if (now.acLimit <= 0 || now.dcLimit <= 0) return false;
+            if (CarWriter.stopInCar(c, now)) return false;   // a stop's lower limit lies over it: that one first
+            if (now.acLimit != up.acLimit || back.acLimit <= 0) back.acLimit = now.acLimit;
+            if (back.dcLimit > 0 && now.dcLimit != up.dcLimit) back.dcLimit = now.dcLimit;
+            Changes ch = Changes.between(now, back);
+            if (!ch.none()) {
+                CarWriter.log(c, "full charge: changes are going off, limits back to " + FullCharge.limits(back));
+                CarWriter.send(c, car, ch);
+                now = ChargePlan.fromCar(com.nemesis.kilowatch.core.Decoder.decode(car, System.currentTimeMillis()));
+                if (now.acLimit != ch.result.acLimit || now.dcLimit != ch.result.dcLimit) return false;
+            }
+        }
+        synchronized (FullChargeControl.class) {
+            FullCharge f = get(c);
+            f.cancel(System.currentTimeMillis());
+            save(c);
+            report(c, f.note.isEmpty() ? "Full charge cancelled" : f.note);
+        }
+        return true;
+    }
+
     static synchronized void setMonthly(Context c, boolean on) {
         FullCharge f = get(c);
         f.monthly = on;
@@ -59,7 +97,7 @@ final class FullChargeControl {
 
     /** with every sample (Monitor) */
     static synchronized void step(Context c, Snapshot s) {
-        if (busy) return;
+        if (busy || SmartCharge.offPending(c)) return;   // changes are going off: putBack
         FullCharge f = get(c);
         boolean allowed = CarWriter.allowed(c);
         if (!allowed && !f.active()) return;   // nothing raised: nothing to do until changes are allowed
@@ -78,7 +116,7 @@ final class FullChargeControl {
         f.anyCheap = false;
         f.cheapHere = null;
         for (int i = 0; i < all.length - 1; i++) {
-            ChargePlan p = all[i];
+            ChargePlan p = all[i].pricedAt(System.currentTimeMillis());
             float base = Float.isNaN(p.rate) ? home : p.rate;
             com.nemesis.kilowatch.core.TimeOfUse cheap = p.tou.cheaper(base);
             if (cheap == null) continue;

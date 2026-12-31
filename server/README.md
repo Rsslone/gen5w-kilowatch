@@ -53,7 +53,9 @@ To check it's running, open <http://localhost:8080/healthz> on the same computer
 
 ## 2. Create your account
 
-Open <http://localhost:8080> and choose an email and a password of 10 characters or more. The email is only your user name: nothing is sent to it. There is one account, so do this right away; after that, nobody else can sign up.
+Open <http://localhost:8080> and choose a user name and a password of 10 characters or more. Any user name will do. If you signed up with an email on an earlier version, keep signing in with that. There is one account; after that, nobody else can sign up. It can only be created from your home network, Tailscale or the computer itself, never from the internet.
+
+To change either later: **Account**, at the bottom of the page. A new password signs out every other phone and computer.
 
 ## 3. Link the car
 
@@ -98,7 +100,13 @@ Don't forward port 8080 in your router: without HTTPS, your password would trave
 <details>
 <summary><b>With your own domain and HTTPS</b></summary>
 
-Put a reverse proxy in front, and set `KW_SECURE: "1"` under `environment:` in `docker-compose.yml` so the login cookie is only sent over HTTPS. With that on, sign in at the `https://` address only.
+Create your account first, from home. Then put a reverse proxy in front. It speaks HTTPS to the world and plain HTTP to Kilowatch, which needs no setting for it. Have the proxy pass on three headers, as most do by themselves (Caddy, SWAG and Nginx Proxy Manager included):
+
+- `Host`, the original one, or signing in is refused (nginx: `proxy_set_header Host $http_host;`)
+- `X-Forwarded-For`, so that someone guessing passwords is locked out and you aren't (nginx: `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`)
+- `X-Forwarded-Proto`, so the login cookie is only ever sent over HTTPS (nginx: `proxy_set_header X-Forwarded-Proto $scheme;`)
+
+Use a long password that you use nowhere else: the page is then open to anyone who finds it. Tailscale stays the safer choice, as nobody else can reach the page at all.
 
 If the car also uses the `https://` address, for example to send from other Wi-Fi networks, there's a catch: the head unit runs Android 4.4, which only knows older ciphers. Many modern setups refuse those, Caddy's defaults included. This Caddyfile lets both in:
 
@@ -114,13 +122,20 @@ kilowatch.example.com {
 `localhost` is right when Caddy is installed on the same computer as the server. If it's on another computer or in its own container, use the server's address instead.
 
 Phones and computers still use TLS 1.3. Kilowatch brings Let's Encrypt's root certificates itself, as the head unit doesn't have them. The ciphers were tested off-car against Caddy 2.10; HTTPS from a real head unit hasn't been confirmed yet. If it doesn't connect, link the car with the home address instead.
-
-With another proxy, pass the original `Host` header on (nginx: `proxy_set_header Host $http_host;`), or signing in is refused.
 </details>
+
+## How it's protected
+
+- **Passwords and the car's key** are stored as hashes. The rest of the database isn't encrypted, so keep the `data` folder and copies of it to yourself: they show where and when you charge and drive, by place name.
+- **Guessing:** ten wrong passwords or link codes in ten minutes, and that address has to wait.
+- **The car's key** can only send that car's values, and read your backups. If a head unit is sold or lost, or there's a car on the page you don't know: **Unlink this car**, at the bottom of its card.
+- **With Docker** it runs without root and can only write to its data folder.
+
+Found a hole? Please [report it privately](https://github.com/zpoon/gen5w-kilowatch/security/advisories/new), not as an issue.
 
 ## Looking after it
 
-**Update:** in the `gen5w-kilowatch/server` folder, run `git pull && docker compose up -d --build`. Your data and the link to the car are kept.
+**Update:** in the `gen5w-kilowatch/server` folder, run `git pull && docker compose build --pull && docker compose up -d`. That also brings Python's own security fixes, so it's worth doing now and then without a new version. Your data and the link to the car are kept.
 
 **Back up:** everything is in the `data` folder. Stop the server first so the copy is complete:
 
@@ -168,7 +183,8 @@ Under `environment:` in `docker-compose.yml`, or as environment variables with P
 |---|---|---|
 | `KW_PORT` | `8080` | The port. With Docker, change `ports:` instead |
 | `KW_DB` | `/data/kilowatch.db` in Docker, else `./kilowatch.db` | Where the data is |
-| `KW_SECURE` | `0` | `1` when you only sign in over HTTPS |
+| `KW_SECURE` | `0` | `1` marks the login cookie HTTPS-only even if the proxy doesn't say it used HTTPS. It doesn't turn HTTPS on, and without HTTPS signing in won't stick |
+| `KW_SETUP_ANYWHERE` | `0` | `1` lets the account be created from the internet, for a rented server. Set it back afterwards |
 
 <details>
 <summary><b>Start it at boot without Docker</b> (Raspberry Pi and other Linux)</summary>
@@ -184,6 +200,9 @@ Wants=network-online.target
 [Service]
 User=pi
 WorkingDirectory=/home/pi/gen5w-kilowatch/server
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
 ExecStart=/usr/bin/python3 kilowatch_cloud.py
 Restart=always
 

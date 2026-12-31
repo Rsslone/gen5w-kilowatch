@@ -86,7 +86,7 @@ public final class CcncOffer extends CcncExtension {
         if (button == null || !CHARGE.equals(id)) return false;
         boolean on = WARM.equals(button) ? s == null || !PrecondControl.state.shownOn(s) : PORT.equals(button) ? s == null || s.portDoor != ChargePort.DOOR_OPEN : !fullSet(c);
         StarKey.Answer a = ask(button, on);
-        if (a != null) StarKey.toast(c, a.say);   // what happened, as the buttons on Kilowatch's own page say it
+        if (a != null) StarKey.say(c, a.kind(), a.say, 1);   // what happened, as the buttons on Kilowatch's own page say it
         widgetChanged(c, CHARGE);
         return a != null && a.code == StarKey.DONE;
     }
@@ -94,7 +94,7 @@ public final class CcncOffer extends CcncExtension {
     @Override
     protected boolean onAction(String id, int value) {
         StarKey.Answer a = ask(id, PORT.equals(id) ? value == 0 : value != 0);
-        if (a != null && a.code != StarKey.DONE) StarKey.toast(getContext(), a.say);   // ccNC only says that a step didn't work
+        if (a != null && a.code != StarKey.DONE) StarKey.say(getContext(), a.kind(), a.say, 1);   // ccNC only says that a step didn't work
         widgetChanged(getContext(), CHARGE);
         return a != null && a.code == StarKey.DONE;
     }

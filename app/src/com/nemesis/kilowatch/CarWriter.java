@@ -94,8 +94,8 @@ final class CarWriter {
                 + ", weekdays " + Changes.window(got.weekday) + ", weekends " + Changes.window(got.weekend));
         }
         if ((ch.commands & Changes.CONDITIONING) != 0) {
-            out.add(got.conditioning == to.conditioning ? "Battery conditioning " + (to.conditioning == 1 ? "on" : "off")
-                : "Sent battery conditioning " + (to.conditioning == 1 ? "on" : "off") + "; the car shows " + (got.conditioning < 0 ? "nothing yet" : got.conditioning == 1 ? "on" : "off"));
+            out.add(got.conditioning == to.conditioning ? "Battery Conditioning setting " + (to.conditioning == 1 ? "on" : "off")
+                : "Sent the Battery Conditioning setting: " + (to.conditioning == 1 ? "on" : "off") + "; the car shows " + (got.conditioning < 0 ? "nothing yet" : got.conditioning == 1 ? "on" : "off"));
         }
         if ((ch.commands & Changes.DEPARTURE) != 0) {
             boolean ok = got.deps[0].same(to.deps[0]) && got.deps[1].same(to.deps[1]);
@@ -310,6 +310,47 @@ final class CarWriter {
         List<String> r = ch.none() ? new ArrayList<String>() : send(c, car, ch);
         p.edit().remove("stoppedAc").remove("stoppedDc").remove("stoppedToAc").remove("stoppedToDc").apply();
         return "Limits back to AC " + ac + "%, DC " + dc + "%. " + join(r) + (start ? " " + restart(c, car, who) : "");
+    }
+
+    /** anything of a stop still to put back */
+    static boolean stopLeft(Context c) {
+        return stopped(c) || c.getSharedPreferences("settings", Context.MODE_PRIVATE).getBoolean("cancelSent", false);
+    }
+
+    /** the limit a stop lowered is what the car has now */
+    static boolean stopInCar(Context c, ChargePlan now) {
+        android.content.SharedPreferences p = c.getSharedPreferences("settings", Context.MODE_PRIVATE);
+        int ac = p.getInt("stoppedAc", -1), dc = p.getInt("stoppedDc", -1), toAc = p.getInt("stoppedToAc", ac), toDc = p.getInt("stoppedToDc", dc);
+        return ac > 0 && (toAc != ac && now.acLimit == toAc || toDc != dc && now.dcLimit == toDc);
+    }
+
+    /**
+     * Changes are going off: a stop's limits back, without starting a charge that was stopped by the car's own request. A limit changed
+     * since stays. Forgotten only once the car shows them. fullCharge: one is under way, so other limits in the car may be its own, and
+     * the stop's wait for it. On a worker thread (SmartCharge). True when nothing is left.
+     */
+    static synchronized boolean stopBack(Context c, boolean fullCharge) {
+        android.content.SharedPreferences p = c.getSharedPreferences("settings", Context.MODE_PRIVATE);
+        if (p.getBoolean("cancelSent", false)) release(c);
+        if (p.getBoolean("cancelSent", false)) return false;
+        if (cancelled(c)) p.edit().putBoolean("stoppedNow", false).apply();   // nothing of it is in the car
+        if (!limited(c)) return true;
+        HevSource car = new HevSource();
+        if (!car.connect()) return false;
+        ChargePlan now = ChargePlan.fromCar(Decoder.decode(car, System.currentTimeMillis()));
+        if (now.acLimit <= 0 || now.dcLimit <= 0 || fullCharge && !stopInCar(c, now)) return false;
+        int ac = p.getInt("stoppedAc", -1), dc = p.getInt("stoppedDc", -1);
+        if (now.acLimit != p.getInt("stoppedToAc", now.acLimit)) ac = now.acLimit;
+        if (dc <= 0 || now.dcLimit != p.getInt("stoppedToDc", now.dcLimit)) dc = now.dcLimit;
+        Changes ch = Changes.between(now, Stop.resume(ac, dc));
+        if (!ch.none()) {
+            log(c, "changes are going off: limits from before the stop back, AC " + ac + "%, DC " + dc + "%");
+            send(c, car, ch);
+            now = ChargePlan.fromCar(Decoder.decode(car, System.currentTimeMillis()));
+            if (now.acLimit != ac || now.dcLimit != dc) return false;
+        }
+        p.edit().remove("stoppedAc").remove("stoppedDc").remove("stoppedToAc").remove("stoppedToDc").apply();
+        return true;
     }
 
     /** the level V2L stops at, on the owner's tap */

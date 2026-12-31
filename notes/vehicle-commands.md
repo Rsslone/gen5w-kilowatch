@@ -126,6 +126,13 @@ Added 2026-12-08 (owner's request: "settings the stock screen doesn't make easy"
   remote "warm the battery" would only reach a car that is on or charging. Ask first.
 - Coordination: the owner's HMG-API battery-conditioning mod turns the setting back on after
   Bluelink turns it off. With both, a Kilowatch "Off" can be undone by that mod.
+- "Keep battery conditioning on" (2026-12-30, 0.2.3; `core/KeepConditioning`; off by default, only with "allow
+  changes"): the same setter, only ever with 2 (on). Sent once READY for 10 s, if it went off with nobody there; three times
+  a drive at most, 20 s apart; read back, logged, and the car's pop-up says so. Off as it's seen happening (two readings within
+  15 s) with the car or the screen on is the owner's choice: left alone until it's on again. A change from the phone while the
+  screen is on is therefore left alone too. Without the switch (Nick, the same evening) the owner is asked instead: once a start, 10 s
+  after it reads off, in Park only (Kilowatch opens, as for the cost of a charge); set off sooner, one notice from the car and the
+  question at the next stop. "Yes, leave it off" ends it until it's on again. Not on a car yet; to see there: when Bluelink's change reaches the car.
 
 ## Conditioning status: reads only (BatteryInfo)
 
@@ -453,6 +460,14 @@ Minutes here are ordinary minutes. The EV app initializes day, hour and minute t
 - Dec 28, `2,3,10,2,7,10` means 03:10–07:10. The saved hours were 03:10–08:40. At 08:46 Kilowatch rejected the day value and restored 03:00–09:00 while that window was open. AC charging started one second later.
 
 A projected charging session can end before the allowed window closes. For scheduled departures and temporary holds, verify the mode and saved hours through `getLastEconomicChargeTime`. A matching first window with a blank second window is accepted when both requested windows are identical. A different projection alone never triggers restoration.
+
+- Hours left unanswered (Rsslone's EV6, #81, his export of 2026-12-29): four schedules sent in the second it was plugged in, with
+  off-peak off, changed nothing; the car went on showing what it had. All sent 10 s or more after a plug change were taken, charging
+  or not. Three sent at a plug-in were taken too (two after 5 s unplugged, one with off-peak on already), so it isn't every time. Since then: nothing goes
+  out in the first 10 s after a plug-in (`SmartCharge.plugWait`), and hours the car doesn't show are sent again 15 s later, three
+  times in all (`notTaken`), only while it still shows exactly what it had. Then the plan is dropped and said so.
+  The settings of a place sent at a plug-in ("Anywhere else") don't wait yet.
+- That EV6's head unit came on by itself as its hours began (1:01, hours from 1:00) and stayed on for the 7 h of the charge.
 
 ### setTargetSOC and setDepartTimeNClimateSet for Smart charging (2026-12-21)
 

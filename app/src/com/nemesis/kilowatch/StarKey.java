@@ -16,6 +16,8 @@ import com.nemesis.kilowatch.core.Snapshot;
  *   conditioning on, cold enough).
  *   Charge port works like the button under the car: opens the port, or closes it while the car
  *   reports it open and nothing is plugged in; only in Park, changes allowed (ChargePort.toggle).
+ * As the HMG-API mod, both keys are set in the car's button settings only: HMG-API keeps, and after the mod is removed clears, just
+ * its own names for them (hmgapi.star.kilowatch.*). The NEMESIS package sets its keys here on any head unit, with HMG-API on it or not.
  *   Open Kilowatch brings its screen up, on the page it was on; Open Energy goes to the Energy page.
  * What happened shows as the car's own toast, since Kilowatch's screen is usually not open.
  */
@@ -51,6 +53,12 @@ public final class StarKey extends BroadcastReceiver {
         final int code;
         final String say;   // a full sentence, for the pop-up or for the app that asked
         Answer(boolean ok, String say) { code = ok ? DONE : FAILED; this.say = say; }
+        /** its pop-up: a failed one never looks like a done one, and what was so already is only worth knowing */
+        int kind() {
+            int k = com.nemesis.kilowatch.core.Say.of(say);
+            return code == FAILED ? Math.max(k, com.nemesis.kilowatch.core.Say.NOTICE) : say.contains("already") || say.contains("nothing") || say.contains("isn't being") ? com.nemesis.kilowatch.core.Say.INFO
+                : Math.max(k, com.nemesis.kilowatch.core.Say.DONE);
+        }
     }
 
     @Override
@@ -66,7 +74,7 @@ public final class StarKey extends BroadcastReceiver {
             catch (Throwable t) { a = new Answer(false, "Kilowatch: couldn't do that (" + HevSource.root(t) + ")"); }
             finally {
                 try {
-                    if (a != null && !a.say.isEmpty() && !quiet) toast(app, a.say);
+                    if (a != null && !a.say.isEmpty() && !quiet) say(app, a.kind(), a.say, 1);
                     if (a != null && waits) done.setResult(a.code, a.say, null);
                 } finally { done.finish(); }
             }
@@ -149,10 +157,7 @@ public final class StarKey extends BroadcastReceiver {
         c.startActivity(screen(c).putExtra("onPlug", onPlug));
     }
 
-    static void openOnEnd(Context c) {
-        c.startActivity(screen(c).putExtra("onPlug", true).putExtra("chargeEnd", true));
-    }
-
+    /** the Charging page, on shifting into Park at Home */
     static void openOnArrival(Context c) {
         c.startActivity(screen(c).putExtra("onPlug", true).putExtra("arrival", true));
     }
@@ -162,7 +167,7 @@ public final class StarKey extends BroadcastReceiver {
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
     }
 
-    // ---- the ★ keys themselves, without HMG-API (the NEMESIS package)
+    // ---- the ★ keys themselves (the NEMESIS package; the HMG-API mod's are set in the car's button settings)
 
     /** what the car does with each key by default ("None" in its button settings) */
     static final String HEAD_NONE = "com.mobis.intent.action.CUSTOM_SHORTCUT", WHEEL_NONE = "com.mobis.intent.action.SWRC_CUSTOM_SHORTCUT";
@@ -172,7 +177,7 @@ public final class StarKey extends BroadcastReceiver {
         return of(prop("persist.sys.key.custom", HEAD_NONE));
     }
 
-    /** the same for the wheel's ★ key (only root can set it: the package's star-wheel service, or HMG-API) */
+    /** the same for the wheel's ★ key (OFF too for one set through HMG-API: shown) */
     static int wheel() {
         return of(prop("persist.sys.key.swrccustom", WHEEL_NONE));
     }
@@ -198,9 +203,47 @@ public final class StarKey extends BroadcastReceiver {
     static volatile String headSaid, wheelSaid;
     static volatile long headSaidAt, wheelSaidAt;
 
-    /** HMG-API is installed: the wheel's key is set in the car's own button settings there (no root service) */
-    static boolean hmgApi() {
-        return new java.io.File("/system/framework/hmgapi-hook.jar").exists();
+    /** whether Kilowatch runs as the HMG-API mod: hmgapid answers whoami with the mod's id only to that mod's own app (Mod.ask) */
+    static final class Mod {
+        static final int UNKNOWN = 0, NO = 1, YES = 2;
+        static volatile int is = UNKNOWN;
+        /** HMG-API's name for a key's action, from kilowatch/mod.json's star_key ids; in the order of NAMES */
+        static final String PREFIX = "hmgapi.star.kilowatch.";
+        static final String[] IDS = { "", "precondition", "charge_port", "open", "open_energy" };
+
+        /** one question, off the UI thread. A head unit without HMG-API is a no; one whose daemon doesn't answer yet stays unknown */
+        static int ask() {
+            if (!new java.io.File("/system/framework/hmgapi-hook.jar").exists()) return NO;
+            Process p = null;
+            try {
+                p = Runtime.getRuntime().exec(new String[] { "/system/bin/hmgapid", "whoami" });
+                p.getOutputStream().close();
+                String said = new java.io.BufferedReader(new java.io.InputStreamReader(p.getInputStream(), "UTF-8")).readLine();
+                return of(said, p.waitFor());
+            } catch (Exception e) {
+                return UNKNOWN;
+            } finally {
+                if (p != null) p.destroy();
+            }
+        }
+
+        /** 13: "not allowed", hmgapid's answer to an app that isn't an enabled mod's */
+        static int of(String said, int code) {
+            return code == 0 && said != null && said.trim().equals("kilowatch") ? YES : code == 13 ? NO : UNKNOWN;
+        }
+    }
+
+    /** running as the HMG-API mod. Until that's known (the first seconds after a start), what it was last time */
+    static boolean asMod(Context c) {
+        int m = Mod.is;
+        return m == Mod.UNKNOWN ? c.getSharedPreferences("settings", Context.MODE_PRIVATE).getBoolean("asMod", false) : m == Mod.YES;
+    }
+
+    /** what a key does for Kilowatch, set here or, as the HMG-API mod, in the car's button settings */
+    static int shown(boolean wheelKey) {
+        String a = wheelKey ? prop("persist.sys.key.swrccustom", WHEEL_NONE) : prop("persist.sys.key.custom", HEAD_NONE);
+        for (int i = 1; i < Mod.IDS.length; i++) if (a.equals(Mod.PREFIX + Mod.IDS[i])) return i;
+        return of(a);
     }
 
     private static void said(boolean wheelKey, String text) {
@@ -301,10 +344,26 @@ public final class StarKey extends BroadcastReceiver {
      * copy says so too. For keys set by an older version or by an update's post.sh, which only change the property.
      */
     static void keep(Context c) {
+        // hmgapid comes up around the same time as the app: until it says which Kilowatch this is, the keys are left alone
+        for (int i = 0; i < 40 && (Mod.is = Mod.ask()) == Mod.UNKNOWN; i++) {
+            try { Thread.sleep(5000); } catch (InterruptedException e) { return; }
+        }
+        if (Mod.is == Mod.UNKNOWN) { CarWriter.log(c, "★ keys: HMG-API didn't answer, left as they are"); return; }
+        c.getSharedPreferences("settings", Context.MODE_PRIVATE).edit().putBoolean("asMod", Mod.is == Mod.YES).apply();
+        save(c);
+    }
+
+    /**
+     * As the HMG-API mod, a key still set to our own action (0.2.2 and before offered that; the car's button settings don't know it
+     * and HMG-API doesn't clear it) is handed over: the same choice under HMG-API's name, as if picked in the car's button settings.
+     */
+    static void save(Context c) {
         try {
             int w = wheel(), h = headUnit();
-            if (w != OFF) key(WHEEL_KEY, action(w));
-            if (h != OFF) mode("setCustomKey", action(h));
+            boolean mod = Mod.is == Mod.YES;
+            if (w != OFF) key(WHEEL_KEY, mod ? Mod.PREFIX + Mod.IDS[w] : action(w));
+            if (h != OFF) mode("setCustomKey", mod ? Mod.PREFIX + Mod.IDS[h] : action(h));
+            if (mod && (w != OFF || h != OFF)) CarWriter.log(c, "★ keys: handed over to HMG-API" + (h != OFF ? ", head unit: " + NAMES[h] : "") + (w != OFF ? ", wheel: " + NAMES[w] : ""));
         } catch (Throwable t) {
             CarWriter.log(c, "★ keys: couldn't save them with the car (" + HevSource.root(t) + ")");
         }
@@ -328,7 +387,7 @@ public final class StarKey extends BroadcastReceiver {
                 Monitor.notice(what != OFF ? "Wheel star key: " + NAMES[what] : "Wheel star key: back to the car's setting");
                 said(true, null);
             } else {
-                String m = "No answer: this needs the NEMESIS package, or HMG-API.";
+                String m = "No answer. Restart the head unit, then try again.";
                 CarWriter.log(c, "wheel ★ key: no answer from the star-wheel service (asked for " + NAMES[what] + ")");
                 said(true, m);
                 Monitor.notice("Wheel star key: " + m);
@@ -378,12 +437,12 @@ public final class StarKey extends BroadcastReceiver {
         static final int NOTHING = -1, PAGE = -2;
 
         /** what to do with this broadcast: an action of ours, PAGE, or NOTHING (the car's) */
-        static int todo(Context c, String action, int state, boolean hmg) {
+        static int todo(Context c, String action, int state) {
             boolean wheelKey = WHEEL_NONE.equals(action);
             if (!wheelKey && !HEAD_NONE.equals(action) || state != 2) return NOTHING;
             int what = hold(c, wheelKey);
             if (what != OFF) return what;
-            return !hmg && (wheelKey ? wheel() : headUnit()) != OFF ? PAGE : NOTHING;   // with HMG-API the car's page knows our actions
+            return (wheelKey ? wheel() : headUnit()) != OFF ? PAGE : NOTHING;   // the car's page doesn't know our actions, also with HMG-API; it knows HMG-API's names for them
         }
 
         /** others that wait for a held key: they still get it, as from ccNC Home */
@@ -391,7 +450,7 @@ public final class StarKey extends BroadcastReceiver {
 
         @Override
         public void onReceive(Context c, Intent i) {
-            int what = isOrderedBroadcast() ? todo(c, i.getAction(), i.getIntExtra("com.hkmc.mode.EXTRA_RUNNING_STATE", 0), hmgApi()) : NOTHING;
+            int what = isOrderedBroadcast() ? todo(c, i.getAction(), i.getIntExtra("com.hkmc.mode.EXTRA_RUNNING_STATE", 0)) : NOTHING;
             if (what == NOTHING) return;
             try {
                 if (what == PAGE) c.startActivity(new Intent(Intent.ACTION_MAIN).setClassName(c, "com.nemesis.kilowatch.MainActivity").putExtra("keys", true)
@@ -409,6 +468,12 @@ public final class StarKey extends BroadcastReceiver {
         } catch (Throwable t) {
             return def;
         }
+    }
+
+    /** something to say, wherever the owner is: Kilowatch's own pop-up when it's on screen, else the car's (plain, 3.5 s; more in a row stay up longer) */
+    static void say(Context c, int kind, String text, int times) {
+        if (Monitor.fast) { Monitor.said = new Object[] { kind, text }; return; }
+        for (int i = 0; i < times; i++) toast(c, text);
     }
 
     /** the car's own toast (automotive-service shows it over whatever is on the screen) */

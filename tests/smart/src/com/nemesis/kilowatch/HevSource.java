@@ -14,6 +14,9 @@ final class HevSource implements CarSource {
 
     static boolean ignoreHours, wrongStart, singleWindow, startAcInstead;
     static int[] scheduleReply;
+    /** off-peak hours it leaves unanswered from now on (an EV6 does, in the second it's plugged in) */
+    static int ignore;
+
     String error = "";
     boolean connect() { return true; }
     public Integer flag(String name) { return f.get(name); }
@@ -26,6 +29,7 @@ final class HevSource implements CarSource {
                 sent.add(name + " " + args[0]);
                 f.put("VCMS_CHGINCURRMODSTA", (Integer) args[0] + 1);
             }
+            else if (name.equals("setEconomicChargeTime") && ignore > 0) { ignore--; sent.add("ignored " + Arrays.toString((int[]) args[0])); }
             else if (name.equals("setEconomicChargeTime") && startAcInstead) {
                 startAcInstead = false;
                 f.put("CHG_STS", 1);

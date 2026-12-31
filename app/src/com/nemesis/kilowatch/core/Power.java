@@ -109,6 +109,12 @@ public final class Power {
         return new int[] { top, bottom };
     }
 
+    /** a top in whole steps that holds up: higher at once, lower only when two steps too high, so it (and a line drawn on it) stays put */
+    public static float top(float now, float up, float step) {
+        float want = (float) Math.ceil(up / step) * step;
+        return want > now || want < now - 1.5f * step ? want : now;
+    }
+
     /** the chart's top and bottom in kW: round numbers that hold the highest and the lowest (0 without regen) */
     public static int[] scale(float up, float down) {
         return new int[] { round(up), down <= 0 ? 0 : -round(down) };

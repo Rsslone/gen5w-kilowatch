@@ -138,6 +138,7 @@ final class Backups {
         // its odometer readings are right already (make): don't let the first reading of a new install correct them again
         if (!set.getBoolean("odoKm", false) && store.read(Sessions.LOG) == null) set.edit().putBoolean("odoKm", true).commit();
         int[] n = b.restore(store, Monitor.drives);
+        if (Monitor.sessions != null) Monitor.sessions.reload();
         if (settings) {
             b.spotsFrom(Plans.all(c));
             for (Map.Entry<String, Map<String, Object>> m : b.settings.entrySet()) {

@@ -29,6 +29,7 @@ final class PrecondControl {
     private PrecondControl() {}
 
     static final Precondition state = new Precondition();
+    private static boolean paceRead;   // how long this car's battery takes to warm a degree, from its last warm-ups
 
     private static final ExecutorService worker = Executors.newSingleThreadExecutor();
     private static boolean recovered;
@@ -110,7 +111,11 @@ final class PrecondControl {
             }
         }
         Precondition.Phase before = state.phase;
+        android.content.SharedPreferences p = c.getSharedPreferences("settings", Context.MODE_PRIVATE);
+        if (!paceRead) { paceRead = true; state.perC = p.getFloat("warmPerC", state.perC); }
+        float pace = state.perC;
         char a = state.step(s, System.currentTimeMillis());
+        if (state.perC != pace) p.edit().putFloat("warmPerC", state.perC).apply();
         if (state.phase != before && !state.note.isEmpty()) Monitor.notice(state.note);
         act(c, a, "step");
     }

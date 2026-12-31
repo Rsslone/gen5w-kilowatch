@@ -4,6 +4,7 @@ import android.content.Context;
 import android.content.SharedPreferences;
 
 import com.nemesis.kilowatch.core.FullCharge;
+import com.nemesis.kilowatch.core.HomeNet;
 import com.nemesis.kilowatch.core.Precondition;
 import com.nemesis.kilowatch.core.Drives;
 import com.nemesis.kilowatch.core.Sessions;
@@ -18,11 +19,12 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.Inet4Address;
-import java.net.InetAddress;
+import java.net.InterfaceAddress;
 import java.net.NetworkInterface;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.security.SecureRandom;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
@@ -32,14 +34,13 @@ import java.util.Set;
  * Remote viewing: a small web page on the home network. Off by default.
  *
  * Listens on port 8080 while the head unit is on and its Wi-Fi client is connected.
- * Refuses anything that comes in on the CarPlay hotspot (192.168.0.1) and asks for a
+ * Answers only on the home network, never on the CarPlay hotspot (core/HomeNet), and asks for a
  * 6-digit PIN (5 wrong tries lock it for a minute). It shows the status; the one thing it
  * can do is stop and resume a charge (POST /api/stop, /api/resume), and only when the owner
  * switched that on in the car (CarWriter.remoteStopAllowed, off by default).
  */
 final class Remote implements Runnable {
     static final int PORT = 8080;
-    static final String HOTSPOT = "192.168.0.1";
 
     private static Remote running;
     private final Context app;
@@ -77,21 +78,21 @@ final class Remote implements Runnable {
         return String.format("%06d", new SecureRandom().nextInt(1000000));
     }
 
+    /** every IPv4 address the head unit has now */
+    private static List<HomeNet.Net> nets() throws IOException {
+        List<HomeNet.Net> l = new ArrayList<HomeNet.Net>();
+        for (NetworkInterface n : Collections.list(NetworkInterface.getNetworkInterfaces())) {
+            if (!n.isUp() || n.isLoopback()) continue;
+            for (InterfaceAddress a : n.getInterfaceAddresses())
+                if (a.getAddress() instanceof Inet4Address) l.add(new HomeNet.Net(n.getName(), a.getAddress().getAddress(), a.getNetworkPrefixLength()));
+        }
+        return l;
+    }
+
     /** the head unit's address on the home network, or null (Wi-Fi client off) */
     static String address() {
         try {
-            for (NetworkInterface n : Collections.list(NetworkInterface.getNetworkInterfaces())) {
-                if (!n.isUp() || n.isLoopback()) continue;
-                for (InetAddress a : Collections.list(n.getInetAddresses())) {
-                    if (!(a instanceof Inet4Address)) continue;
-                    String ip = a.getHostAddress();
-                    String name = n.getName();
-                    // not the CarPlay hotspot, adb over network (eth0), the modem or USB
-                    if (ip.equals(HOTSPOT) || ip.equals("192.168.0.123") || name.startsWith("rmnet") || name.startsWith("ncm")
-                        || name.startsWith("usb") || name.startsWith("ppp")) continue;
-                    return ip;
-                }
-            }
+            for (HomeNet.Net n : nets()) if (HomeNet.home(n)) return n.toString();
         } catch (Exception ignored) { }
         return null;
     }
@@ -118,8 +119,8 @@ final class Remote implements Runnable {
     private void serve(Socket s) {
         try {
             s.setSoTimeout(5000);
-            String local = s.getLocalAddress().getHostAddress();
-            if (HOTSPOT.equals(local)) { s.close(); return; }   // never on the CarPlay hotspot
+            // never on the CarPlay hotspot, wherever it is
+            if (!HomeNet.allowed(s.getLocalAddress().getAddress(), s.getInetAddress().getAddress(), nets())) { s.close(); return; }
             BufferedReader in = new BufferedReader(new InputStreamReader(s.getInputStream(), "UTF-8"));
             String line = in.readLine();
             if (line == null) { s.close(); return; }

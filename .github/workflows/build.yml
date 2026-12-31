@@ -59,6 +59,17 @@ jobs:
           echo "JDK17=$JAVA_HOME" >> "$GITHUB_ENV"
           echo "::notice title=Version::$BASE$SUFFIX (code $(KWT_VERSION_SUFFIX=$SUFFIX KWT_VERSION_CODE=$N sh tools/version.sh code))"
 
+      # HMG-API's catalogue pins the mod's zip by SHA-256, and a second build of a version isn't byte for byte the first:
+      # a published version's files are never replaced. After an upload that broke off, delete that release's files by hand, then run it again.
+      - name: A release that has its files keeps them
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          HAS=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases/${{ github.event.release.id }}/assets" -q '.[].name' | grep -iE '^(gen5w-Kilowatch-USB\.zip|kilowatch.*\.(zip|apk)|SHA256SUMS)$' || true)
+          [ -z "$HAS" ] || { echo "::error title=Already released::$TAG already has: $(echo $HAS). Publish a new version instead."; exit 1; }
+
       - name: Install Android build-tools 34 and platform 19
         run: |
           SDKM="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
@@ -108,8 +119,24 @@ jobs:
       - name: Test the server
         run: python3 -I server/test_cloud.py
 
+      - name: Test the server in Docker, as its guide starts it
+        working-directory: server
+        run: |
+          mkdir -p data && sudo chown 10001 data
+          docker compose up -d --build --quiet-pull
+          for i in $(seq 30); do curl -sf localhost:8080/healthz && break; sleep 1; done
+          code() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
+          [ "$(code -d 'username=ci&password=a long password' localhost:8080/signup)" = 303 ]
+          docker compose restart && sleep 3
+          [ "$(code -d 'username=ci&password=a long password' localhost:8080/login)" = 303 ]
+          [ "$(sudo stat -c %a data/kilowatch.db)" = 600 ]
+          docker compose down
+
       - name: Test backups, the app against a real server and a stand-in USB drive
         run: sh tests/test_backup.sh
+
+      - name: Test the setup page's files against the app's own code
+        run: sh tests/test_setup.sh
 
       - name: Draw every screen (preview)
         run: tools/preview/run.sh build/preview
@@ -174,5 +201,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release upload "${{ github.event.release.tag_name }}" --clobber \
+          gh release upload "${{ github.event.release.tag_name }}" \
             dist/gen5w-Kilowatch-USB.zip dist/kilowatch.zip dist/kilowatch-*.zip dist/kilowatch-*.apk dist/SHA256SUMS

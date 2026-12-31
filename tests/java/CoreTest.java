@@ -417,7 +417,43 @@ public class CoreTest {
         check(pc.progress(warming) == 0f && pc.minutesLeft() == -1, "precondition: warming from 2 C: bar empty, no estimate yet");
         Snapshot w6 = Decoder.decode(driving().set("EV_BATTERYCONDITIONING", 2).set("BCM_BATTCONDINDSTA", 1).set("XEV_MIN_BATT_TEMP", 6), 0);
         pc.step(w6, 8 * 60000);
-        check(Math.abs(pc.progress(w6) - 4 / 19f) < 0.001 && pc.minutesLeft() == 30, "precondition: 2 -> 6 C in 8 min: 21% there, about 30 min left");
+        check(Math.abs(pc.progress(w6) - 4 / 19f) < 0.001 && pc.minutesLeft() == 34, "precondition: 2 -> 6 C in 8 min: 21% there, about 34 min left (" + pc.minutesLeft() + ")");
+        warmUp();
+    }
+
+    /** a warm-up from c0 C: the first degree takes lag min, the others per min; what's shown when, against what it was. The worst error in minutes, from the first estimate on */
+    static double warmed(Precondition pc, int c0, double lag, double per, boolean print) {
+        Precondition.Starter none = null; double worst = 0, end = lag + (Precondition.WARM_C - c0 - 1) * per; long t0 = 7000000; int first = -1;
+        for (double m = 0; m < end; m += 1 / 6.0) {
+            int c = m < lag ? c0 : c0 + 1 + (int) ((m - lag) / per);
+            Snapshot s = new Snapshot(); s.carOn = s.conditioning = true; s.condActive = 1; s.battTempC = c;
+            pc.step(s, t0 + (long) (m * 60000));
+            int left = pc.minutesLeft();
+            if (left < 0) continue;
+            if (first < 0) { first = left; if (print) System.out.println("     from " + c0 + " C, " + Math.round(end) + " min: first shown at " + Math.round(m) + " min: " + left + " left, was " + Math.round(end - m)); }
+            worst = Math.max(worst, Math.abs(left - (end - m)));
+        }
+        Snapshot off = new Snapshot(); off.carOn = true; off.condActive = 0; pc.step(off, t0 + (long) (end * 60000));
+        return worst;
+    }
+
+    /** the time left while preconditioning (an owner, 2026-12-31: 75 min shown at first, it took 46) */
+    static void warmUp() {
+        double w = warmed(new Precondition(), 2, 4.2, 2.32, true);
+        check(w < 6, "warming: the owner's 46 min, never off by more than 6 (" + Math.round(w) + ")");
+        for (double per = 1.5; per <= 4; per += .5) {
+            Precondition pc = new Precondition(); double a = warmed(pc, 2, per * 2, per, true), b = 0;
+            for (int i = 0; i < 4; i++) b = warmed(pc, 2, per * 2, per, false);
+            check(b <= a + 1 && b < 5, "warming: " + per + " min a degree: off by " + Math.round(a) + " min at worst, by the fifth time " + Math.round(b));
+        }
+        Precondition pc = new Precondition(); warmed(pc, 18, 5, 9, false);
+        check(pc.perC == 2.5f, "warming: a short one teaches nothing");
+        for (int m = 0; m < 14; m++) {   // the indicator still on at the charger
+            Snapshot s = new Snapshot();
+            s.carOn = s.conditioning = s.charging = s.fast = true; s.condActive = m < 13 ? 1 : 0; s.battTempC = 8 + m; s.time = m * 60000L;
+            pc.track(s, s.time);
+        }
+        check(pc.perC == 2.5f, "warming: a fast charge's own heat teaches nothing");
     }
 
     static void mqtt() {
@@ -563,6 +599,166 @@ public class CoreTest {
         check(kw > 85 && kw < 100, "dc rate: about 93 kW from 1 % per 30 s: " + kw);
         Snapshot a = Decoder.decode(ac(), 2000000);
         check(Float.isNaN(r.kw(a, 77.4f)), "dc rate: nothing while AC charging (and it forgets)");
+    }
+
+    static boolean keepOn(KeepConditioning k, int setting, boolean ready, boolean there, long now) { return k.step(setting, ready, there, !ready, true, now) == KeepConditioning.SEND; }
+
+    /** the setting put back only when nobody was there to turn it off (KeepConditioning) */
+    static void keepConditioning() {
+        KeepConditioning k = new KeepConditioning(true);
+        long t = 0; int sent = 0;
+        for (int i = 0; i < 12; i++) if (keepOn(k, 1, true, true, t += 5000)) sent++;
+        check(sent == 0, "keep conditioning: on, nothing sent");
+        for (int i = 0; i < 12; i++) if (keepOn(k, i < 6 ? 1 : 0, false, false, t += 5000)) sent++;
+        check(sent == 0 && k.wanted, "keep conditioning: off while the car is off: waits for the drive");
+        check(!keepOn(k, 0, false, true, t += 5000) && !keepOn(k, 0, true, true, t += 5000) && !keepOn(k, 0, true, true, t += 5000), "keep conditioning: not in the first 10 s of READY");
+        check(keepOn(k, 0, true, true, t += 5000), "keep conditioning: back on at the drive");
+        check(!keepOn(k, 1, true, true, t += 5000), "keep conditioning: once is enough");
+        check(!keepOn(k, 0, true, true, t += 5000) && !k.wanted, "keep conditioning: turned off by someone in the car: their choice");
+        for (int i = 0; i < 40; i++) if (keepOn(k, 0, i > 20, i > 18, t += 5000)) sent++;
+        check(sent == 0, "keep conditioning: and still is on the next drive");
+        keepOn(k, 1, true, true, t += 5000);
+        check(k.wanted, "keep conditioning: on again, kept again");
+        k = new KeepConditioning(true); t += 3600000;   // the head unit was off, and so was the setting when it came back
+        for (int i = 0; i < 700; i++) if (keepOn(k, 0, true, true, t += 5000)) sent++;
+        check(sent == 3, "keep conditioning: a car that doesn't take it gets it three times a drive (" + sent + ")");
+        keepOn(k, 0, false, false, t += 5000);
+        for (int i = 0; i < 5; i++) if (keepOn(k, 0, true, true, t += 5000)) sent++;
+        check(sent == 4, "keep conditioning: tried again the next drive");
+        t += 8 * 3600000L;   // the head unit slept from one drive to the next: no reading with the car off
+        for (int i = 0; i < 5; i++) if (keepOn(k, 0, true, true, t += 5000)) sent++;
+        check(sent == 5, "keep conditioning: a night asleep is a new drive too");
+        k = new KeepConditioning(true); keepOn(k, 1, true, true, t += 5000);
+        for (int i = 0; i < 20; i++) check(!keepOn(k, -1, true, true, t += 5000), "keep conditioning: not read, nothing sent");
+        k = new KeepConditioning(false);
+        for (int i = 0; i < 20; i++) check(!keepOn(k, 0, true, true, t += 5000), "keep conditioning: the choice to have it off survives a restart");
+    }
+
+    /** a fast charge of 20 min from t: the battery's temperature is known after a minute; what was said */
+    static String fastCharge(ColdCharge k, long t, int temp, float soc, int setting, long last, boolean fast, int late) {
+        String said = null;
+        for (int i = 0; i < 240; i++) {
+            Snapshot s = new Snapshot(); s.time = t + i * 5000; s.charging = true; s.fast = fast; s.soc = soc + i / 20f; s.raw.put("EV_BATTERYCONDITIONING", setting);
+            if (i >= late) s.battTempC = temp + i / 24;
+            String x = k.step(s, last, "43\u00b0F");
+            if (x != null) { check(said == null, "cold fast charge: said once"); said = x; }
+        }
+        return said;
+    }
+
+    static void coldCharge() {
+        long t = 1798000000000L, day = 86400000L;
+        String x = fastCharge(new ColdCharge(), t, 6, 33, 2, 0, true, 12);
+        check(x != null && x.contains("43\u00b0F") && !x.contains("setting"), "cold fast charge: said (" + x + ")");
+        x = fastCharge(new ColdCharge(), t, 6, 33, 1, 0, true, 12);
+        check(x != null && x.contains("turn on the Battery Conditioning setting"), "cold fast charge: with the setting off, that first");
+        check(fastCharge(new ColdCharge(), t, 6, 33, 2, 0, false, 12) == null, "cold fast charge: not on AC");
+        check(fastCharge(new ColdCharge(), t, 10, 33, 2, 0, true, 12) == null, "cold fast charge: not from 10 C");
+        check(fastCharge(new ColdCharge(), t, 6, 75, 2, 0, true, 12) == null, "cold fast charge: not on a nearly full battery");
+        check(fastCharge(new ColdCharge(), t, 6, 33, 2, 0, true, 90) == null, "cold fast charge: too late to tell how it began");
+        check(fastCharge(new ColdCharge(), t, 6, 33, 2, 0, true, 999) == null, "cold fast charge: temperature not known");
+        check(fastCharge(new ColdCharge(), t, 6, 33, 2, t - 3 * day, true, 12) == null && fastCharge(new ColdCharge(), t, 6, 33, 2, t - 15 * day, true, 12) != null, "cold fast charge: every two weeks at most");
+        ColdCharge k = new ColdCharge(); Snapshot s = new Snapshot(); s.time = t - 1200000; s.condActive = 1; k.step(s, 0, "");
+        check(fastCharge(k, t, 6, 33, 2, 0, true, 12) == null, "cold fast charge: not after preconditioning on the way");
+        k = new ColdCharge(); k.tried(t - 900000);
+        check(fastCharge(k, t, 6, 33, 2, 0, true, 12) == null, "cold fast charge: nor when the owner tried and the car didn't");
+        s.time = t + 3600000; s.condActive = 0; k.step(s, 0, "");
+        check(fastCharge(k, t + day, 6, 33, 2, 0, true, 12) != null, "cold fast charge: said for the next one");
+    }
+
+    /** parked from t0 for so many hours, woken every so many minutes for 4 min each; says if a warning came */
+    static boolean parked(Wakes[] w, long t0, double hours, int every, boolean restarts) {
+        for (long t = t0 + 5000; t < t0 + (long) (hours * 3600000L); t += every * 60000L) {
+            if (restarts) { String s = w[0].save(); if (s != null) keptWakes = s; w[0] = new Wakes(keptWakes); }   // the head unit starts anew
+            for (long x = 0; x < 240000 && x < every * 60000L - 100000; x += 5000) if (w[0].step(t + x, false, Float.NaN)) check(false, "woken: nothing said to an empty car");
+        }
+        return w[0].open;
+    }
+    static String keptWakes = "";
+    static long driven(Wakes w, long t, int min) { for (int i = 0; i < min * 12; i++) w.step(t += 5000, true, Float.NaN); return t; }
+
+    /** a parked car woken again and again (Wakes): the owner's openHAB, not the head unit's own wake-ups */
+    static void wakes() {
+        long t0 = 1798000000000L;
+        for (int k = 0; k < 2; k++) {
+            Wakes[] w = { new Wakes("") }; keptWakes = "";
+            check(!parked(w, t0, 24, 5, k == 1), "woken: the car never seen on: nothing to go by");
+            long t = driven(w[0], t0 + 25 * 3600000L, 20); keptWakes = String.valueOf(w[0].save());
+            check(!parked(w, t, 2.9, 5, k == 1), "woken: the first hours after parking don't count");
+            check(parked(w, t + 3 * 3600000L, 3, 5, k == 1) && w[0].count >= Wakes.MANY, "woken: every 5 minutes: noticed (" + w[0].count + ")");
+            check(w[0].step(t + 7 * 3600000L, true, Float.NaN) && !w[0].step(t + 7 * 3600000L + 5000, true, Float.NaN), "woken: said once, with the car on");
+            check(!new Wakes(w[0].save()).step(t + 7 * 3600000L + 9000, true, Float.NaN), "woken: not said again after a restart");
+            check(w[0].open, "woken: open until it's seen");
+            w[0].seen(t + 7 * 3600000L); keptWakes = String.valueOf(w[0].save());
+            check(!parked(w, t + 11 * 3600000L, 24, 5, k == 1), "woken: not again within a week");
+            t = driven(w[0], t + 8 * 24 * 3600000L, 5); String s = w[0].save(); if (s != null) keptWakes = s;
+            check(parked(w, t + 4 * 3600000L, 9, 30, k == 1), "woken: again after a week, every half hour");
+        }
+        Wakes[] w = { new Wakes("") };
+        long t = t0;
+        for (int d = 0; d < 30; d++) {   // a usual month: three drives a day, half-hourly wake-ups for 2 h after each, a few in the night
+            for (int i = 0; i < 3; i++) { t = driven(w[0], t0 + d * 86400000L + (8 + i * 5) * 3600000L, 30); if (parked(w, t, 2.2, 30, false)) check(false, "woken: the head unit's own wake-ups"); }
+            if (parked(w, t + 4 * 3600000L, 7, 100, false)) check(false, "woken: a few in the night are fine");
+        }
+        check(!w[0].open && w[0].count == 0, "woken: a usual month, no warning");
+        w[0] = new Wakes(""); t = driven(w[0], t0, 10); parked(w, t + 3 * 3600000L, 3, 5, false);
+        check(!w[0].step(t + 5 * 86400000L, true, Float.NaN) && !w[0].open, "woken: long over: not said any more");
+        w[0] = new Wakes(""); t = t0;   // 59 % at parking, the head unit woken every 5 min, only some readings with a level; 53.5 % at the next drive
+        for (int i = 0; i < 20; i++) w[0].step(t += 5000, true, 59);
+        for (int i = 1; i < 300; i++) { String s = w[0].save(); if (s != null) keptWakes = s; w[0] = new Wakes(keptWakes); w[0].step(t + i * 300000L, false, i % 9 == 0 ? 59 - i / 60 * .5f : i % 2 == 0 ? 0 : Float.NaN); }
+        w[0].step(t + 26 * 3600000L, true, 53.5f);
+        check(w[0].open && w[0].drop == 5.5f, "woken: the battery's drop while parked (" + w[0].drop + ")");
+        for (int i = 0; i < 200; i++) w[0].step(t + 26 * 3600000L + i * 5000, true, 53.5f - i / 10 * .5f);
+        check(w[0].drop == 5.5f, "woken: driving isn't part of it");
+        w[0] = new Wakes(""); for (int i = 0; i < 20; i++) w[0].step(t0 + i * 5000, true, 40);
+        for (int i = 1; i < 200; i++) w[0].step(t0 + i * 300000L, false, i < 60 ? 40 : 80 - i / 60 * .5f);
+        check(w[0].open && w[0].drop <= 1.5f, "woken: a charge in between isn't a drop (" + w[0].drop + ")");
+        check(!new Wakes("x;y").open && !new Wakes("1;2;3;4;1;0;5;6;z").open, "woken: a broken note is no warning");
+    }
+
+    /** without the switch: asked once, in Park, and only about a change nobody made at the screen */
+    static void askConditioning() {
+        KeepConditioning k = new KeepConditioning(false);
+        long t = 100000; int asks = 0, tells = 0;
+        for (int i = 0; i < 20; i++) check(k.step(0, true, true, true, false, t += 5000) == 0 && !k.open, "ask conditioning: never seen on: no question");
+        k.step(1, true, true, true, false, t += 5000); k.step(1, false, false, true, false, t += 5000);
+        t += 9 * 3600000L;   // overnight; off the next morning
+        check(k.step(0, false, true, true, false, t += 5000) == 0 && k.step(0, true, true, true, false, t += 5000) == 0 && !k.open, "ask conditioning: not on the first readings");
+        check(k.step(0, true, true, true, false, t += 5000) == KeepConditioning.ASK && k.open, "ask conditioning: asked in Park at the start");
+        for (int i = 0; i < 50; i++) { int w = k.step(0, true, true, i > 20, false, t += 5000); if (w != 0) asks++; }
+        check(asks == 0 && k.open, "ask conditioning: opened once a start, driving or not; still open");
+        k.leaveOff();
+        t += 9 * 3600000L;
+        for (int i = 0; i < 20; i++) if (k.step(0, true, true, true, false, t += 5000) != 0 || k.open) asks++;
+        check(asks == 0, "ask conditioning: left off: not asked again");
+        k.step(1, true, true, true, false, t += 5000); t += 9 * 3600000L;
+        for (int i = 0; i < 20; i++) { int w = k.step(0, true, true, i > 10, false, t += 5000); if (w == KeepConditioning.TELL) { tells++; check(i < 11, "ask conditioning: told while driving"); } if (w == KeepConditioning.ASK) { asks++; check(i == 11, "ask conditioning: asked on parking"); } }
+        check(tells == 1 && asks == 1, "ask conditioning: set off before it could be asked: said once, asked at the stop");
+        check(k.step(1, true, true, true, false, t += 5000) == 0 && !k.open, "ask conditioning: on again: the question is gone");
+        k.step(0, true, true, true, false, t += 5000);
+        for (int i = 0; i < 20; i++) if (k.step(0, true, true, true, false, t += 5000) != 0 || k.open) asks++;
+        check(asks == 1, "ask conditioning: turned off by someone in the car: no question");
+    }
+
+    /** what kind of pop-up each sentence is (Say): the ones CarWriter, ChargePort and the star keys say */
+    static void said() {
+        String[] done = { "Charge limits set: AC 80%, DC 100%", "Charging current set: 60%", "Off-peak hours set", "Departures set", "Battery Conditioning setting on", "Battery Conditioning setting off",
+            "Charging stopped at 61%. Your limits stay as they are.", "Limit lowered to 50%, so the car ends the charge. Charge limits set: AC 50%, DC 80%", "Limits back to AC 80%, DC 100%. Charge limits set: AC 80%, DC 100%",
+            "Charging again, to 80%.", "The charge port is open.", "Charge port: The charge port is closed.", "Sent. The car reports the door changed." };
+        String[] notice = { "Sent charge limits AC 87%, DC 80%; the car now shows AC 90%, DC 80%", "Sent charging current 60%; the car shows nothing yet", "Sent off-peak hours; the car took 11 PM\u20137 AM, but shows none for weekends",
+            "Sent the Battery Conditioning setting: on; the car shows off", "Sent departures; the car shows off / off", "Changing settings is switched off (Settings).", "Not sent: the battery is past that by now.", "Can't stop: the battery is below 50%.",
+            "The car didn't stop charging, and lowering its limit can't: the battery is below 50%.", "The car hasn't started charging. Try again, or unplug and plug back in.", "Can't start: unplugged.", "Put the car in Park first.",
+            "Unplug the charger first: nothing sent.", "The car doesn't report the door open: nothing sent.", "Sent. If the port didn't open, unlock the car's doors and try again.", "Left out: departure 1.",
+            "Charging again, to 80%. The car now shows limits of AC 90%, DC 80%.", "Kilowatch is starting: press the star key again in a moment.", "Kilowatch: no reading from the car yet", "Kilowatch: changing charge settings is off", "Kilowatch: Something keeps waking your car while it's parked. Open Kilowatch to see more." };
+        String[] error = { "Stopped: SecurityException", "Couldn't send: x", "Couldn't send it: x", "The EV service isn't answering: nothing sent.", "Can't read the gear: nothing sent.", "Kilowatch: couldn't do that (x)" };
+        String[] info = { "Kilowatch: Cold battery (43\u00b0F): this charge may be slow. Next time, start preconditioning about 45 minutes before.", "The car already has these settings.", "The charge has ended.", "Nothing to change.", "Nothing to put back.", "Your limits go back when you unplug, or with \u201cPut limits back\u201d.", "Settings > Rates and battery turns it back on." };
+        for (String x : done) check(Say.of(x) == Say.DONE, "pop-up, done: " + x);
+        for (String x : notice) check(Say.of(x) == Say.NOTICE, "pop-up, notice: " + x);
+        for (String x : error) check(Say.of(x) == Say.ERROR, "pop-up, error: " + x);
+        for (String x : info) check(Say.of(x) == Say.INFO, "pop-up, info: " + x);
+        check(Say.of(java.util.Arrays.asList(done[0], notice[1])) == Say.NOTICE && Say.of(java.util.Arrays.asList(done[7], info[4])) == Say.DONE, "pop-up: the line that matters most");
+        check(Say.parts("Charge port: The charge port is open.")[0].equals("Charge port") && Say.parts("Kilowatch: no reading")[0].equals("No reading") && Say.parts("Kilowatch is starting: press the star key again")[1].isEmpty()
+            || Say.parts("Kilowatch is starting: press")[0].equals("Kilowatch is starting"), "pop-up: title and line");
     }
 
     static void plugReminder() {
@@ -719,10 +915,12 @@ public class CoreTest {
         JustInTime.Plan finalLeg = JustInTime.plan(sun, 35, 80, 75, 7.5f, monday, 30, null, false, UTC);
         check(finalLeg != null && finalLeg.start == jt(7,2,0) && finalLeg.endMin == 530,
             "Sunday handoff: Monday 02:00 start excludes Sunday 08:50");
-        // with "prefer off-peak" (not only) the car may go on after the end: ready by the departure as before
+        // with "prefer off-peak" (not only) the car may go on after the end, at a dearer rate: planned to be done by it all the same
         p = JustInTime.plan(now, 70, 80, 77.4f, 7.2f, dep, 30, new int[] { 23 * 60, 6 * 60 }, false, UTC);
-        check(p != null && p.startMin == 6 * 60 + 10, "just in time: prefer off-peak: ready by the departure");
-        check(JustInTime.plan(now, 5, 80, 90f, 7.2f, dep, 30, new int[] { 23 * 60, 6 * 60 }, true, UTC) == null,
+        check(p != null && p.startMin == 5 * 60 && p.endMin == 9 * 60 + 40 && p.ready == jt(1, 6, 0), "just in time: prefer off-peak: done in the cheap hours, free to go on if it runs late: "
+            + (p == null ? JustInTime.why : Habits.clock(p.startMin) + "-" + Habits.clock(p.endMin)));
+        check(JustInTime.plan(now, 5, 80, 77.4f, 7.2f, dep, 30, new int[] { 23 * 60, 6 * 60 }, false, UTC) == null, "just in time: prefer off-peak, too much for the cheap hours: the car starts with them");
+        check(JustInTime.plan(now, 5, 80, 77.4f, 7.2f, dep, 30, new int[] { 23 * 60, 6 * 60 }, true, UTC) == null,
             "just in time: never earlier than the owner's off-peak start");
     }
 
@@ -742,6 +940,76 @@ public class CoreTest {
         check(Math.abs(PackSize.usable(77.4f) - 69.66f) < 0.01f, "an impossible size isn't used");
         check(PackSize.parse("65,5") == 65.5f && PackSize.parse("").isNaN() && PackSize.parse("0").isNaN() && PackSize.parse("650") == null && PackSize.parse("x") == null, "typed sizes");
         PackSize.own = Float.NaN; PackSize.health = 0;
+    }
+
+    /** a drive as the car reports it: the level in half percents, the total in whole kWh cut off; every 5 s. Each percent holds more near the top */
+    private static float level(float kwhOut, float size, float from) {
+        float soc = from;
+        for (float e = 0; e < kwhOut; e += 0.01f) soc -= 0.01f / (size / 100 * (soc > 80 ? 1.12f : 1));
+        return soc;
+    }
+    static long drivePack(PackMeasure m, long t, float size, float from, float to, float kw, int breakAt) {
+        for (int i = 0; ; i++, t += 5000) {
+            float e = kw * i * 5 / 3600f, soc = level(e, size, from);
+            if (i == breakAt) t += 120000;
+            Snapshot s = Decoder.decode(driving().set("DISPLAY_SOC", Math.round(soc * 2)).set("XEV_BATPWRSUM_KWH", (int) e * 10).set("XEV_MIN_BATT_TEMP", 15), t);
+            if (soc <= to) { m.update(Decoder.decode(driving().set("DISPLAY_SOC", Math.round(soc * 2)).set("EV_RDY", 0).set("XEV_BATPWRSUM_KWH", 0), t)); return t; }
+            m.update(s);
+        }
+    }
+
+    private static byte[] ip(int a, int b, int c, int d) { return new byte[] { (byte) a, (byte) b, (byte) c, (byte) d }; }
+
+    /** the phone page: the home network only, wherever the CarPlay hotspot is */
+    static void homeNet() {
+        HomeNet.Net home = new HomeNet.Net("wlan0", ip(192, 168, 1, 50), 24), modem = new HomeNet.Net("rmnet0", ip(10, 20, 30, 40), 30),
+            adb = new HomeNet.Net("eth0", ip(192, 168, 0, 123), 24), stock = new HomeNet.Net("wlan0", ip(192, 168, 0, 1), 24);
+        java.util.List<HomeNet.Net> l = java.util.Arrays.asList(modem, adb, home);
+        check(HomeNet.allowed(home.ip, ip(192, 168, 1, 7), l), "phone page: a phone at home");
+        check(HomeNet.allowed(home.ip, ip(100, 80, 1, 2), l), "phone page: from beyond the home router (a VPN)");
+        check(!HomeNet.allowed(ip(10, 20, 30, 40), ip(10, 9, 9, 9), l), "phone page: not over the modem");
+        check(!HomeNet.allowed(adb.ip, ip(192, 168, 0, 5), l), "phone page: not over the car's internal network");
+        HomeNet.Net same = new HomeNet.Net("wlan0", ip(192, 168, 0, 44), 24);
+        check(HomeNet.allowed(same.ip, ip(192, 168, 0, 5), java.util.Arrays.asList(adb, same)), "phone page: a home network with the internal one's range");
+        l = java.util.Arrays.asList(modem, stock);
+        check(!HomeNet.allowed(stock.ip, ip(192, 168, 0, 20), l) && !HomeNet.home(stock), "phone page: not on the car's own hotspot");
+        for (String name : new String[] { "tether", "wlan1" }) for (byte[] at : new byte[][] { ip(192, 168, 77, 1), ip(172, 20, 77, 1), ip(10, (byte) 247, 77, 1), ip(192, 168, 0, 1) }) {
+            HomeNet.Net spot = new HomeNet.Net(name, at, 24);
+            byte[] phone = at.clone(); phone[3] = 15;
+            l = java.util.Arrays.asList(spot, home, modem);
+            check(!HomeNet.home(spot) && !HomeNet.allowed(at, phone, l), "phone page: not on HMG-API's hotspot, " + spot + " on " + name);
+            check(!HomeNet.allowed(home.ip, phone, l), "phone page: nor by our home address from there, " + spot);
+            check(HomeNet.allowed(home.ip, ip(192, 168, 1, 7), l), "phone page: still at home beside it, " + spot);
+        }
+        l = java.util.Arrays.asList(new HomeNet.Net("tether", ip(192, 168, 77, 1), -128), home);
+        check(!HomeNet.allowed(home.ip, ip(192, 168, 77, 15), l), "phone page: a prefix that makes no sense counts as /24");
+        l = java.util.Arrays.asList(new HomeNet.Net("wlan0", ip(10, 0, 5, 9), 20), modem);
+        check(HomeNet.allowed(ip(10, 0, 5, 9), ip(10, 0, 9, 1), l), "phone page: a home network that isn't a /24");
+        byte[] six = new byte[16]; six[0] = (byte) 0xfe; six[1] = (byte) 0x80;
+        check(!HomeNet.allowed(six, six, java.util.Arrays.asList(stock)) && !HomeNet.allowed(null, home.ip, java.util.Arrays.asList(home)), "phone page: not over IPv6, whose addresses don't say which network");
+    }
+
+    static void packMeasure() {
+        Mem st = new Mem();
+        PackMeasure m = new PackMeasure(st);
+        long t = drivePack(m, 1000000, 74, 99, 82, 40, -1);
+        check(m.driven() == 0 && Float.isNaN(m.kwh()), "pack by drives: above 80% doesn't count");
+        t = drivePack(m, t + 60000, 74, 95, 62, 40, -1);
+        check(m.driven() > 15 && m.driven() <= 18 && Float.isNaN(m.kwh()), "pack by drives: from 95%, only from 80 on, and no figure yet: " + m.driven());
+        t = drivePack(m, t + 60000, 74, 62, 12, 60, -1);
+        check(m.driven() > 50 && Math.abs(m.kwh() - 74) < 1.5f, "pack by drives: 74 kWh, down to 12% but counted to 20: " + m.kwh() + " from " + m.driven() + "%");
+        String kept = st.read(PackMeasure.LOG);
+        check(kept.split("\n").length == 2 && kept.split("\n")[0].split(",").length == 5 && new PackMeasure(st).kwh() == m.kwh(), "pack by drives: kept over a restart, with no time in it: " + kept.split("\n")[0]);
+        float before = m.driven();
+        t = drivePack(m, t + 60000, 74, 50, 47, 20, -1);
+        check(m.driven() == before, "pack by drives: too short a stretch isn't kept");
+        for (int i = 0; i < 12; i++) t = drivePack(m, t + 60000, 66, 78, 45, 50, 100 + i * 37);
+        check(Math.abs(m.kwh() - 66) < 1.5f && m.driven() < PackMeasure.WINDOW + 40, "pack by drives: with pauses in the readings, and it follows a worn battery: " + m.kwh());
+        PackMeasure odd = new PackMeasure(new Mem());
+        for (int i = 0; i < 400; i++) odd.update(Decoder.decode(driving().set("DISPLAY_SOC", 150 - i / 8).set("XEV_BATPWRSUM_KWH", i % 50 == 49 ? 0 : i / 20 * 10), i * 5000L));
+        check(Float.isNaN(odd.kwh()) || Math.abs(odd.kwh() - 80) < 8, "pack by drives: a total that drops to 0 now and then doesn't spoil it: " + odd.kwh());
+        Mem bad = new Mem(); bad.write(PackMeasure.LOG, "70.0,30.0,30,10,98\n70.0,3");
+        check(new PackMeasure(bad).kwh() == 75, "pack by drives: a line cut off is left out");
     }
 
     static void climateTemp() {
@@ -1273,11 +1541,11 @@ public class CoreTest {
             for (String k : never) b.set("settings", k, "secret");
             b.set("other", "homeRate", 1f); b.set("plans", "../x", "y");
             check(b.settings.get("settings").size() == 3 && b.settings.get("plans").size() == 2 && b.settings.size() == 2, "backup: only settings on the list, never a password, PIN or link: " + b.settings.get("settings").keySet());
-            b.set("settings", "openAtPlaces", true);
+            b.set("settings", "openAtHome", true);
             byte[] z = b.zip();
             check(!new String(z, "ISO-8859-1").contains("secret"), "backup: nor in the file");
             Backup r = Backup.read(z);
-            check(Boolean.TRUE.equals(r.settings.get("settings").get("openAtPlaces")), "backup: parking launch preference");
+            check(Boolean.TRUE.equals(r.settings.get("settings").get("openAtHome")), "backup: parking launch preference");
             check(r.sum() == b.sum() && r.made == b.made && r.version.equals("0.2.0") && r.count(Sessions.LOG) == 300 && r.count(Drives.LOG) == 300 && r.places() == 1 && r.settings.equals(b.settings), "backup: all of it comes back");
             // an empty car, then the same again, then one that has some of it and some of its own
             Mem m = new Mem(); Drives d = new Drives(m);
@@ -1499,6 +1767,8 @@ public class CoreTest {
         float[][] v = pw.series(t0 + 300 * 5000L);
         check(v.length == 132 && v[12] != null && v[12][0] == 20000 && v[131][0] == -40000, "energy page: ten minutes, the last is now");
         check(v[31] != null && v[37] == null && v[51][0] == 20000 && v[121] != null, "energy page: a long gap stays empty, one missed reading doesn't");
+        check(Power.top(0, 4.3f, 0.5f) == 4.5f && Power.top(4.5f, 4.45f, 0.5f) == 4.5f && Power.top(4.5f, 4.1f, 0.5f) == 4.5f && Power.top(4.5f, 3.9f, 0.5f) == 4.5f
+            && Power.top(4.5f, 3.4f, 0.5f) == 3.5f && Power.top(4.5f, 4.6f, 0.5f) == 5, "energy page: the efficiency chart's top stays put for small changes");
         check(Power.scale(21, 39)[0] == 50 && Power.scale(21, 39)[1] == -50 && Power.scale(0, 0)[0] == 2 && Power.scale(0, 0)[1] == 0, "energy page: the chart's scale");
         {   // the chart's past stays as it was: only the point under way changes, and it all slides left
             Power q = new Power();
@@ -2150,7 +2420,244 @@ public class CoreTest {
         TimeZone.setDefault(tz);
     }
 
+    /** what a charge costs away from the owner's places: when it's asked, what's remembered, and a price given later */
+    static void chargeCost() {
+        Chargers c = new Chargers();
+        check(Float.isNaN(c.rate(40, -74, true)), "chargers: none known");
+        c.set(40, -74, true, 0.48f, 1); c.set(40.0005, -74, false, 0.2f, 2);   // 55 m on: the same site
+        check(c.size() == 1 && c.rate(40.0003, -74.0003, true) == 0.48f && c.rate(40, -74, false) == 0.2f, "chargers: one site, AC and DC apart");
+        check(Float.isNaN(c.rate(40.003, -74, true)), "chargers: 330 m on isn't it");
+        c.set(41, -74, true, 0, 3);
+        Chargers d = Chargers.decode(c.encode() + "rubbish\n1,2\n");
+        check(d.size() == 2 && d.rate(41, -74, true) == 0 && Float.isNaN(d.rate(41, -74, false)) && Math.abs(d.rate(40, -74, true) - 0.48f) < 1e-6, "chargers: kept, free too, rubbish left out");
+        c.set(Double.NaN, 1, true, 0.3f, 4); c.set(42, 1, true, Float.NaN, 4); check(c.size() == 2, "chargers: nothing without a position or a price");
+        for (int i = 0; i < 300; i++) c.set(10 + i * 0.1, 5, true, 0.3f, 10 + i);
+        check(c.size() == 200 && Float.isNaN(c.rate(40, -74, true)) && c.rate(39.9, 5, true) == 0.3f, "chargers: the one used longest ago goes first");
+
+        Sessions.Session x = new Sessions.Session(); x.start = 1000; x.end = 5000; x.kind = "dc"; x.kwh = 10;
+        CostAsk a = new CostAsk(); Chargers none = new Chargers();
+        check(a.step(null, true, 1, 1, none, true, 1) == 0 && a.step(x, false, 0, 0, none, true, 2000) == 0 && a.done == 0, "ask: not while the position doesn't say");
+        check(a.step(x, true, 1, 1, none, true, 3000) == CostAsk.ASK && a.asking == 1000 && a.here(1000), "ask: then once");
+        check(a.step(x, true, 1, 1, none, true, 4000) == 0 && a.asking == 1000, "ask: not again");
+        CostAsk r = CostAsk.decode(a.encode());
+        check(r.asking == 1000 && r.step(x, true, 1, 1, none, true, 4000) == 0 && r.here(1000), "ask: after a restart still open, not asked twice, and the position comes back");
+        check(CostAsk.decode("").asking == 0 && CostAsk.decode("x,1").done == 0, "ask: rubbish");
+        r.step(null, false, 0, 0, none, true, 1000 + CostAsk.KEEP_MS + 1); check(r.asking == 0, "ask: dropped after three days");
+        x.where = "Home"; a.step(x, false, 0, 0, none, true, 5000); check(a.asking == 0, "ask: it's one of the owner's places after all");
+        x.where = ""; a = new CostAsk(); check(a.step(x, true, 1, 1, none, false, 3000) == 0 && a.asking == 0, "ask: switched off");
+        none.set(1, 1, true, 0.4f, 1); a = new CostAsk();
+        check(a.step(x, true, 1, 1, none, true, 3000) == CostAsk.KNOWN && a.rate == 0.4f && a.asking == 0, "ask: known here: filled in, not asked");
+        x.kind = "ac"; a = new CostAsk(); check(a.step(x, true, 1, 1, none, true, 3000) == CostAsk.ASK, "ask: only its DC price is known: asked for AC");
+        x.rate = 0.1f; a = new CostAsk(); check(a.step(x, true, 1, 1, none, true, 3000) == 0, "ask: it has a price already");
+        x.kind = "away"; x.kwh = 30; x.start = 0; x.end = 3600000; check(x.fast(), "30 kWh in an hour while off: fast"); x.kwh = 7; check(!x.fast(), "7 isn't");
+
+        Mem m = new Mem(); Sessions s = new Sessions(m); s.homeRate = 0.17f; long t = at(0, 16, 0);
+        for (int i = 0; i <= 12; i++) s.update(Decoder.decode(charging(48 + i), t + i * 60000L));
+        Sessions.Session o = s.current(); long id = o.start;
+        check(s.price(id, 0.5f, Float.NaN) == o && Math.abs(o.cost - o.wallKwh * 0.5f) < 0.02, "price: from the start of a charge that's running");
+        for (int i = 13; i <= 24; i++) s.update(Decoder.decode(charging(48 + i), t + i * 60000L));
+        check(Math.abs(o.cost - o.wallKwh * 0.5f) < 0.03, "price: and goes on at it");
+        Sessions again = new Sessions(m); again.recover();
+        again.update(Decoder.decode(charging(74), t + 26 * 60000L));
+        check(Math.abs(again.current().cost - again.current().wallKwh * 0.5f) < 0.04, "price: after a restart too");
+        s.price(id, Float.NaN, 12.34f);
+        for (int i = 25; i <= 30; i++) s.update(Decoder.decode(charging(48 + i), t + i * 60000L));
+        s.close();
+        Sessions.Session l = s.history().get(0);
+        check(Math.abs(l.cost - 12.34f) < 0.001 && Math.abs(l.total - 12.34f) < 0.001 && Float.isNaN(l.rate), "price: a total stays the cost while it charges on, and in the log");
+        m.append(Sessions.LOG, "damaged line"); String two = l.csv().replace(id + ",", (id + 99) + ","); m.append(Sessions.LOG, two);
+        check(s.price(id, 0, Float.NaN).cost == 0 && s.history().size() == 2 && s.history().get(0).cost == 0 && s.history().get(0).rate == 0
+            && m.read(Sessions.LOG).contains("damaged line") && m.read(Sessions.LOG).contains(two), "price: one from the log changed, the others as they were");
+        check(Math.abs(s.price(id, Float.NaN, Float.NaN, 6).cost - 3) < 0.001 && s.history().get(0).hourly == 6 && s.history().get(0).priced(), "price an hour: 30 min at $6 is $3, and in the log");
+        Mem mh = new Mem(); Sessions sh = new Sessions(mh);
+        for (int i = 0; i <= 12; i++) sh.update(Decoder.decode(charging(48 + i), t + i * 60000L));
+        sh.price(sh.current().start, Float.NaN, Float.NaN, 6);
+        for (int i = 13; i <= 20; i++) sh.update(Decoder.decode(charging(48 + i), t + i * 60000L));
+        check(Math.abs(sh.current().cost - 2) < 0.01, "price an hour: goes on with the time");
+        Sessions ah = new Sessions(mh); ah.recover(); ah.update(Decoder.decode(charging(69), t + 21 * 60000L));
+        check(Math.abs(ah.current().cost - 2.1f) < 0.01, "price an hour: after a restart too");
+        Chargers hc = new Chargers(); hc.set(1, 1, false, 0.3f, 1); hc.set(1, 1, false, 2.5f, true, 2); hc = Chargers.decode(hc.encode());
+        check(Float.isNaN(hc.rate(1, 1, false)) && hc.hourly(1, 1, false) == 2.5f && Float.isNaN(hc.hourly(1, 1, true)), "chargers: an hour's price takes the kWh's place, and is kept");
+        Sessions.Session hx = new Sessions.Session(); hx.start = 1000; hx.end = 5000; hx.kind = "ac"; CostAsk ha = new CostAsk();
+        check(ha.step(hx, true, 1, 1, hc, true, 3000) == CostAsk.KNOWN && ha.hourly == 2.5f, "ask: an hour's price is known here");
+        check(s.price(5, 1, Float.NaN) == null, "price: a charge that isn't there");
+    }
+
+    static long on(int year, int month, int day, int h, int m) { Calendar c = Calendar.getInstance(); c.clear(); c.set(year, month - 1, day, h, m, 0); return c.getTimeInMillis(); }
+
+    /** a charge over the night at 1 % per 6 min from 9 PM, at Home; cut: the app restarts at midnight */
+    static Sessions.Session night(ChargePlan h, long from, boolean cut) {
+        Mem m = new Mem(); Sessions s = null; Sessions.Session e = null;
+        for (int i = 0; i <= 361; i++) {
+            if (s == null || cut && i == 180) { s = new Sessions(m); s.where = "Home"; s.whereRate = h.rate; s.whereTou = h.tou.on ? h.tou : null; s.whereWinter = h.winter; if (i > 0) { s.recover(); s.resumePrices(h); } }
+            long t = from + i * 60000L;
+            if (i < 361) s.update(Decoder.decode(realAc().set("DISPLAY_SOC", 40 + i / 3), t));
+            else e = s.update(Decoder.decode(unplugged(realAc()).set("DISPLAY_SOC", 160), t));
+        }
+        return e;
+    }
+
+    static void holidays() {
+        int all = Holidays.ALL & ~Holidays.CANADA, n = 0;
+        int[][] is = { { 2026, 1, 1 }, { 2026, 1, 19 }, { 2026, 2, 16 }, { 2026, 5, 25 }, { 2026, 6, 19 }, { 2026, 7, 4 }, { 2026, 9, 7 }, { 2026, 10, 12 }, { 2026, 11, 11 }, { 2026, 11, 26 }, { 2026, 11, 27 }, { 2026, 12, 25 },
+            { 2027, 7, 5 }, { 2027, 5, 31 }, { 2023, 1, 2 }, { 2028, 11, 23 }, { 2028, 11, 24 }, { 2022, 12, 26 } };   // July 4, 2027, New Year's 2023 and Christmas 2022 are Sundays
+        for (int i = 0; i < is.length; i++) { Calendar c = Calendar.getInstance(); c.setTimeInMillis(on(is[i][0], is[i][1], is[i][2], 12, 0));
+            check(Holidays.on(all, c) && (i >= 12 || Holidays.on(1 << i, c) && !Holidays.on(all & ~(1 << i), c)), "holidays: " + is[i][1] + "/" + is[i][2] + "/" + is[i][0]); }
+        Calendar c = Calendar.getInstance(); c.setTimeInMillis(on(2026, 1, 1, 12, 0));
+        for (; c.get(Calendar.YEAR) == 2026; c.add(Calendar.DATE, 1)) if (Holidays.on(all, c)) n++;
+        check(n == 12 && Integer.bitCount(Holidays.US_USUAL) == 8, "holidays: twelve in a year, no other day: " + n);
+
+        // the Ontario Energy Board's own lists: 2012, 2013, 2025, and holidays on a weekend in 2005, 2006, 2021, 2022
+        int[][] oeb = { { 2012, 102, 220, 406, 521, 702, 806, 903, 1008, 1225, 1226 }, { 2013, 101, 218, 329, 520, 701, 805, 902, 1014, 1225, 1226 }, { 2025, 101, 217, 418, 519, 701, 804, 901, 1013, 1225, 1226 } };
+        for (int[] y : oeb) {
+            StringBuilder got = new StringBuilder(), want = new StringBuilder();
+            for (int i = 1; i < y.length; i++) want.append(y[i]).append(' ');
+            c.setTimeInMillis(on(y[0], 1, 1, 12, 0));
+            for (; c.get(Calendar.YEAR) == y[0]; c.add(Calendar.DATE, 1)) { int w = c.get(Calendar.DAY_OF_WEEK); if (w != Calendar.SATURDAY && w != Calendar.SUNDAY && Holidays.on(Holidays.CA_USUAL, c)) got.append((c.get(Calendar.MONTH) + 1) * 100 + c.get(Calendar.DATE)).append(' '); }
+            check(got.toString().equals(want.toString()), "holidays, Ontario " + y[0] + ": " + got);
+        }
+        int[][] moved = { { 2005, 12, 26, 1 }, { 2005, 12, 27, 1 }, { 2005, 12, 28, 0 }, { 2006, 1, 2, 1 }, { 2006, 1, 3, 0 }, { 2006, 7, 3, 1 }, { 2021, 12, 27, 1 }, { 2021, 12, 28, 1 }, { 2021, 12, 29, 0 }, { 2022, 1, 3, 1 }, { 2022, 1, 4, 0 }, { 2026, 12, 25, 1 }, { 2026, 12, 28, 1 }, { 2026, 12, 29, 0 } };
+        for (int[] d : moved) { c.setTimeInMillis(on(d[0], d[1], d[2], 12, 0)); check(Holidays.on(Holidays.CA_USUAL, c) == (d[3] == 1), "holidays, Canada: " + d[1] + "/" + d[2] + "/" + d[0]); }
+        check(Holidays.goodFriday(2024) == 329 && Holidays.goodFriday(2026) == 403 && Holidays.goodFriday(2027) == 326 && Holidays.goodFriday(2038) == 423, "holidays: Good Friday");
+        check(Holidays.US.length == 12 && Holidays.CA.length == 12 && Integer.bitCount(Holidays.CA_USUAL) == 11 && !Holidays.on(Holidays.CANADA, c), "holidays: twelve each, ten ticked for Canada, none ticked is none");
+        TimeOfUse on = new TimeOfUse(); on.on = true; on.holidays = Holidays.CA_USUAL;
+        check(TimeOfUse.decode(on.encode()).holidays == Holidays.CA_USUAL, "holidays: the country is kept");
+
+        // PG&E's E-TOU-D: peak 5 to 8 PM on weekdays, none on holidays
+        TimeOfUse t = new TimeOfUse(); t.on = true; t.start = 17 * 60; t.end = 20 * 60; t.rate = 0.48f; t.days[5] = t.days[6] = false;
+        String plain = t.encode();
+        check(t.rateAt(on(2026, 12, 25, 18, 0), 0.34f) == 0.48f, "holidays: not asked for, a Friday is a Friday");
+        t.holidays = Holidays.US_USUAL;
+        check(t.rateAt(on(2026, 12, 25, 18, 0), 0.34f) == 0.34f && t.rateAt(on(2026, 12, 24, 18, 0), 0.34f) == 0.48f && t.rateAt(on(2026, 6, 19, 18, 0), 0.34f) == 0.48f && t.rateAt(on(2027, 7, 5, 18, 0), 0.34f) == 0.34f,
+            "holidays: no peak on Christmas, nor on the Monday after a Sunday July 4; one that isn't ticked is a weekday");
+        check(t.shares(on(2026, 12, 24, 0, 0), on(2026, 12, 26, 0, 0))[0] == 3 / 48f, "holidays: also for a charge while off");
+        TimeOfUse b = TimeOfUse.decode(t.encode()); t.add();
+        check(b.holidays == t.holidays && b.encode().startsWith(plain) && t.copy().holidays == t.holidays && TimeOfUse.decode(t.encode()).more.size() == 1 && t.cheaper(9).holidays == t.holidays && TimeOfUse.decode(plain).holidays == 0 && TimeOfUse.decode(plain).encode().equals(plain),
+            "holidays: saved, copied, and a place without them saved as before");
+        t.remove(0); check(t.holidays == Holidays.US_USUAL, "holidays: stay when the first time is removed");
+        // a weekday night into the holiday belongs to the day it began on; a Sunday-only night begins on the holiday
+        TimeOfUse w = new TimeOfUse(); w.on = true; w.start = 22 * 60; w.end = 6 * 60; w.rate = 0.1f; w.days[5] = w.days[6] = false; w.holidays = Holidays.US_USUAL;
+        check(w.inside(on(2026, 12, 25, 3, 0)) && !w.inside(on(2026, 12, 25, 23, 0)) && !w.inside(on(2026, 12, 26, 3, 0)), "holidays: a night counts by the day it began on");
+        ChargePlan h = new ChargePlan(); h.name = "Home"; h.tou = b; h.winter.on = true; h.winter.tou = b.copy();
+        check(ChargePlan.decode(h.encode()).winter.tou.holidays == Holidays.US_USUAL && ChargePlan.decode(h.encode()).tou.holidays == Holidays.US_USUAL, "holidays: kept in both seasons");
+    }
+
+    static void seasons() {
+        Winter w = new Winter();
+        check(!w.at(on(2026, 12, 1, 0, 0)), "seasons: off, never winter");
+        w.on = true;
+        check(w.at(on(2026, 12, 29, 12, 0)) && w.at(on(2027, 5, 31, 23, 59)) && !w.at(on(2027, 6, 1, 0, 0)) && !w.at(on(2027, 9, 30, 23, 59)) && w.at(on(2027, 10, 1, 0, 0)), "seasons: from midnight on each first day");
+        w.summer = 1201; w.winter = 301;
+        check(!w.at(on(2026, 12, 29, 12, 0)) && !w.at(on(2027, 2, 28, 12, 0)) && w.at(on(2027, 3, 1, 0, 0)), "seasons: south of the equator, summer over New Year");
+        check(Winter.span(601, 1001).equals("Jun 1 to Sep 30") && Winter.span(1001, 601).equals("Oct 1 to May 31") && Winter.span(1201, 301).equals("Dec 1 to end of Feb") && Winter.span(616, 101).equals("Jun 16 to Dec 31"), "seasons: the days said");
+        check(Winter.step(601, 1) == 616 && Winter.step(616, 1) == 701 && Winter.step(101, -1) == 1216 && Winter.step(1216, 1) == 101 && Winter.step(610, -1) == 601 && Winter.step(610, 1) == 616, "seasons: steps, round the year");
+
+        ChargePlan h = new ChargePlan(); h.name = "Home"; h.rate = 0.4f; h.tou.on = true; h.tou.start = 0; h.tou.end = 6 * 60; h.tou.rate = 0.2f;
+        String plain = h.encode();
+        check(ChargePlan.decode(plain).encode().equals(plain) && !ChargePlan.decode(plain).winter.on && plain.split("\\|", -1).length == 12, "seasons: a place without them is saved as before");
+        h.winter.on = true; h.winter.rate = 0.1f; h.winter.tou.on = true; h.winter.tou.start = 0; h.winter.tou.end = 180; h.winter.tou.rate = 0;
+        TimeOfUse x = h.winter.tou.add(); x.rate = 0.3f;
+        ChargePlan b = ChargePlan.decode(h.encode());
+        check(b.encode().equals(h.encode()) && b.copy().encode().equals(h.encode()) && b.winter.rate == 0.1f && b.winter.tou.more.size() == 1 && b.rate == 0.4f, "seasons: saved, read back and copied");
+        check(b.pricedAt(on(2027, 1, 1, 0, 0)).rate == 0.1f && b.pricedAt(on(2027, 7, 1, 0, 0)).rate == 0.4f && b.rate == 0.4f, "seasons: the prices of the day");
+        check(!Winter.decode("1301,601,0.1:").on && !Winter.decode("601,601,:").on && !Winter.decode("rubbish").on && !Winter.decode("601:").on && Float.isNaN(Winter.decode("601,1001,:").rate), "seasons: rubbish is left out");
+
+        // 9 PM to 3 AM, half of it before midnight
+        for (int cut = 0; cut < 2; cut++) {
+            Sessions.Session e = night(h, on(2027, 9, 30, 21, 0), cut == 1);
+            check(e != null && Math.abs(e.cost / e.wallKwh - 0.2f) < 0.005 && Math.abs(e.freeKwh / e.kwh - 0.5f) < 0.02, "seasons: into winter at midnight: summer's 40 cents, then winter's free hours" + (cut == 1 ? ", over a restart" : ""));
+            e = night(h, on(2027, 5, 31, 21, 0), cut == 1);
+            check(e != null && Math.abs(e.cost / e.wallKwh - 0.15f) < 0.005, "seasons: into summer: 10 cents, then 20 at night" + (cut == 1 ? ", over a restart" : "") + ": " + e.cost / e.wallKwh);
+        }
+        Sessions.Session e = night(h, on(2027, 7, 10, 21, 0), false);
+        check(Math.abs(e.cost / e.wallKwh - 0.3f) < 0.005 && e.rate == 0.4f, "seasons: a summer night");
+        e = night(h, on(2027, 1, 10, 21, 0), true);
+        check(Math.abs(e.cost / e.wallKwh - 0.05f) < 0.005 && e.rate == 0.1f, "seasons: a winter night");
+        // the owner's own price stays over the change, also after a restart
+        for (int cut = 0; cut < 2; cut++) {
+            Mem m = new Mem(); Sessions s = new Sessions(m); s.where = "Home"; s.whereRate = h.rate; s.whereTou = h.tou; s.whereWinter = h.winter; long t0 = on(2027, 9, 30, 23, 0);
+            for (int i = 0; i <= 120; i++) {
+                if (i == 30) s.price(s.current().start, 0.5f, Float.NaN);
+                if (i == 50 && cut == 1) { s = new Sessions(m); s.where = "Home"; s.whereRate = h.rate; s.whereTou = h.tou; s.whereWinter = h.winter; s.recover(); s.resumePrices(h); }
+                s.update(Decoder.decode(realAc().set("DISPLAY_SOC", 100 + i / 4), t0 + i * 60000L));
+            }
+            check(Math.abs(s.current().cost / s.current().wallKwh - 0.5f) < 0.005, "seasons: a price the owner gave stays" + (cut == 1 ? ", after a restart too" : ""));
+        }
+        // charged while the head unit was off
+        for (int k = 0; k < 2; k++) {
+            Mem m = new Mem(); Sessions s = new Sessions(m); s.where = "Home"; s.whereRate = 0.4f; s.whereWinter = new Winter(); s.whereWinter.on = true; s.whereWinter.rate = 0.1f;
+            long t = on(2027, 9, 30, k == 0 ? 12 : 22, 0);
+            for (int i = 0; i < 3; i++) s.update(Decoder.decode(unplugged(realAc()).set("DISPLAY_SOC", 80), t + i * 5000));
+            for (int i = 0; i < 40; i++) s.update(Decoder.decode(unplugged(realAc()).set("DISPLAY_SOC", 120), t + 6 * 3600000L + i * 5000));
+            Sessions.Session a = s.history().get(0);
+            check(Math.abs(a.cost / a.wallKwh - (k == 0 ? 0.4f : 0.1f)) < 0.005, "seasons: a charge while off goes by the season most of it was in");
+        }
+    }
+
+    /** the charge log kept in memory, and signals.csv with only what changed */
+    static void lighter() {
+        final int[] reads = { 0 };
+        Mem m = new Mem() { public String read(String n) { if (n.equals(Sessions.LOG)) reads[0]++; return super.read(n); } };
+        Sessions x = new Sessions(m);
+        long t0 = 1798000000000L;
+        String l = ",ac,50.0,60.0,7.74,1.30,6.6,1,Home,Home,0.170,,,1000.0,,,,,";
+        m.append(Sessions.LOG, t0 + "," + (t0 + 3600000) + l);
+        check(x.history().size() == 1, "charge log: read");
+        int n = reads[0];
+        for (int i = 0; i < 1000; i++) x.history();
+        check(reads[0] == n, "asked for a thousand times: not read again");
+        x.history().clear();
+        check(x.history().size() == 1, "each gets a list of its own");
+        x.price(t0, 0.5f, Float.NaN);
+        check(Math.abs(x.history().get(0).rate - 0.5f) < 0.001f, "a price changed: the log is read again");
+        m.append(Sessions.LOG, (t0 + 86400000) + "," + (t0 + 90000000) + l);
+        x.reload();
+        check(x.history().size() == 2, "a backup put back: read again");
+
+        com.nemesis.kilowatch.core.RawLog r = new com.nemesis.kilowatch.core.RawLog();
+        Map<String, String> s = new java.util.LinkedHashMap<String, String>();
+        s.put("A", "1"); s.put("B", "2"); s.put("getG", "1:2:3");
+        check("1000,AC,A=1 B=2 getG=1:2:3".equals(r.line(1000, "AC", s, false)), "signals: the first line whole");
+        check(r.line(2000, "AC", s, false) == null, "nothing changed: no line");
+        s.put("B", "3");
+        check("3000,AC,+ B=3".equals(r.line(3000, "AC", s, false)), "then only what changed");
+        s.remove("A"); s.put("C", "-4");
+        check("4000,DONE,+ C=-4 -A".equals(r.line(4000, "DONE", s, false)), "one gone, one new");
+        check("5000,DONE,B=3 getG=1:2:3 C=-4".equals(r.line(5000, "DONE", s, true)), "a new file starts with a whole line");
+        s.put("B", "5");
+        check(r.line(5000 + com.nemesis.kilowatch.core.RawLog.WHOLE_MS, "DONE", s, false).endsWith(",B=5 getG=1:2:3 C=-4"), "and one every half hour");
+        s.put("B", "6");
+        check("10,DONE,B=6 getG=1:2:3 C=-4".equals(r.line(10, "DONE", s, false)), "the clock put back: whole");
+    }
+
+    /** the hours typed for the cost are the ones to charge in */
+    static void cheapest() {
+        TimeOfUse t = new TimeOfUse();
+        check(t.cheapest(0.3f) == null, "cheapest hours: none without other rates");
+        t.on = true; t.start = 23 * 60; t.end = 7 * 60; t.rate = 0.12f;
+        int[][] c = t.cheapest(0.3f);
+        check(c[0][0] == 23 * 60 && c[0][1] == 7 * 60 && c[1][0] == 23 * 60, "cheapest hours: a night rate, over midnight");
+        // off-peak 11 PM to 7 AM every day, super off-peak 1 to 5 AM on weekdays, first in the list so it counts
+        t.start = 60; t.end = 300; t.rate = 0.08f; t.days = new boolean[] { true, true, true, true, true, false, false };
+        TimeOfUse n = t.add(); n.start = 23 * 60; n.end = 7 * 60; n.rate = 0.15f; n.days = new boolean[] { true, true, true, true, true, true, true };
+        c = t.cheapest(0.3f);
+        check(c[0][0] == 60 && c[0][1] == 300, "cheapest hours: super off-peak on weekdays");
+        check(c[1][0] == 23 * 60 && c[1][1] == 7 * 60, "cheapest hours: off-peak at the weekend");
+        t.more.clear(); c = t.cheapest(0.3f);
+        check(c[1][0] == 60 && c[1][1] == 300, "cheapest hours: a weekend at one price takes the weekday's");
+        t.rate = 0.45f; t.start = 16 * 60; t.end = 21 * 60;
+        c = t.cheapest(0.2f);
+        check(c[0][0] == 21 * 60 && c[0][1] == 16 * 60, "cheapest hours: a peak rate only, all but the peak");
+        t.rate = 0.2f;
+        check(t.cheapest(0.2f) == null, "cheapest hours: the same price all day, nothing to pick");
+    }
+
     public static void main(String[] a) {
+        cheapest();
+        lighter();
+        seasons();
+        holidays();
+        chargeCost();
         handover();
         skin();
         shared();
@@ -2166,6 +2673,8 @@ public class CoreTest {
         check(Math.abs(s.rangeAtTargetKm - 460) < 0.01, "real log: range at the limit 460 km");
         check(Math.abs(s.capacityKwh - 77.4f) < 0.01, "real log: capacity 38700 -> 77.4 kWh");
         packSize();
+        packMeasure();
+        homeNet();
         check(s.v2lStopSoc == 20, "real log: V2L stop 40 -> 20 %");
         check(Float.isNaN(s.powerKw) && s.minutesLeft == -1 && s.carOn, "real log, driving: no power, no time left, car on");
         s = Decoder.decode(driving().set("STD_CHA", 1).set("VCMS_CHGALARM_STA", 2).set("EV_RDY", 0), 0);
@@ -2260,6 +2769,11 @@ public class CoreTest {
         chargeEnd();
         dcRate();
         plugReminder();
+        keepConditioning();
+        wakes();
+        coldCharge();
+        askConditioning();
+        said();
         energy();
         portDoor();
         habits();

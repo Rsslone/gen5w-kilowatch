@@ -53,6 +53,7 @@ public final class Monitor extends Service {
     private static Snapshot chargeNotice;
     private static boolean noticeWaiting;
     static com.nemesis.kilowatch.core.Power power = new com.nemesis.kilowatch.core.Power();   // for the Energy page
+    static com.nemesis.kilowatch.core.PackMeasure pack;   // the battery's size by the owner's drives, for Settings > Rates and battery
     static com.nemesis.kilowatch.core.Ride ride = new com.nemesis.kilowatch.core.Ride();      // and the drive under way there
     static volatile com.nemesis.kilowatch.core.Drives drives;
     private Geofence fence;
@@ -60,7 +61,7 @@ public final class Monitor extends Service {
 
     private final Handler h = new Handler(Looper.getMainLooper());
     private final HevSource car = new HevSource();
-    private String lastRaw = "";
+    private final com.nemesis.kilowatch.core.RawLog raw = new com.nemesis.kilowatch.core.RawLog();
     private boolean first = true;
 
     public static final class Boot extends BroadcastReceiver {
@@ -77,7 +78,7 @@ public final class Monitor extends Service {
         SharedPreferences p = c.getSharedPreferences("settings", MODE_PRIVATE);
         com.nemesis.kilowatch.core.PackSize.own = p.getFloat("packOwn", Float.NaN);
         if (com.nemesis.kilowatch.core.PackSize.health == 0) com.nemesis.kilowatch.core.PackSize.health = savedHealth = p.getInt("packHealth", 0);
-        sessions.homeRate = p.getFloat("homeRate", 0.17f);
+        sessions.homeRate = Plans.homeRate(c);
         sessions.publicRate = p.getFloat("publicRate", 0.48f);
         sessions.place = p.getString("lastPlan", "");
         return sessions;
@@ -159,10 +160,11 @@ public final class Monitor extends Service {
         if (first && clock && !Float.isNaN(s.soc)) {
             first = false;
             Sessions.Session left = sessions.recover();   // left open when the head unit went off: goes on if it's the same charge
-            if (left != null && !left.where.isEmpty()) for (ChargePlan p : Plans.all(this)) if (p.name.equals(left.where)) { sessions.resumeHours(p.tou); break; }
+            if (left != null && !left.where.isEmpty()) for (ChargePlan p : Plans.all(this)) if (p.name.equals(left.where)) { sessions.resumePrices(p); break; }
             int n = sessions.dropFromZero();
             if (n > 0) CarWriter.log(this, "history: " + n + " charge from 0% taken out (the car was asleep and read 0)");
         }
+        if (clock) wakes(s);   // before the return below: a head unit woken in a sleeping car reads nothing
         if (s.asleep) {   // no readings: nothing is logged, compared or sent to the car on zeros
             Awake.tick(this, s);
             status = "car asleep";
@@ -177,12 +179,15 @@ public final class Monitor extends Service {
         } else {
             dcRate.kw(s, 0);   // forgets
         }
+        Sessions.Session a = null;
         if (clock) {
             sessions.update(s);
-            Sessions.Session a = sessions.missed();   // charged while the head unit was off or asleep
+            a = sessions.missed();   // charged while the head unit was off or asleep
             if (a != null) awaySession = a;
         }
         Snapshot previous = latest;
+        if (pack == null) pack = new com.nemesis.kilowatch.core.PackMeasure(new FileStore(getFilesDir()));
+        pack.update(s);
         latest = s;
         power.add(s);
         Awake.tick(this, s);
@@ -190,11 +195,15 @@ public final class Monitor extends Service {
         PrecondControl.step(this, s);
         FullChargeControl.step(this, s);   // before places, so a place sent now keeps a full charge's 100 %
         CarWriter.releaseLeft(this);
-        if (CarWriter.goesOn(this, s)) StarKey.toast(this, "Kilowatch: Charging started again after the stop.");
+        if (CarWriter.goesOn(this, s)) StarKey.say(this, com.nemesis.kilowatch.core.Say.INFO, "Kilowatch: Charging started again after the stop.", 1);
         resumeAfterStop(s);
         chargeEnded(s);
+        if (clock) coldCharge(s);
+        keepConditioning(s);
         geofence(previous, s);
         if (clock) {   // after the place is known
+            try { ChargeCost.step(this, s, a, fixAge() < 120000, lat, lon, accuracy, Plans.all(this)); }
+            catch (RuntimeException e) { CarWriter.log(this, "charge cost: " + HevSource.root(e)); }
             if (drives == null) drives = new com.nemesis.kilowatch.core.Drives(new FileStore(getFilesDir()));
             drives.keep = getSharedPreferences("settings", MODE_PRIVATE).getBoolean("driveLog", true);
             drives.update(s, place, com.nemesis.kilowatch.core.Drives.rate(sessions.history(),
@@ -207,19 +216,24 @@ public final class Monitor extends Service {
         logRaw(s);
     }
 
-    /** One launch even when parking and plugging in are observed on the same poll. */
+    /**
+     * "Open at Home" (the first place only) and "Open on plug-in" (both off by default), with the head unit's screen on; once when
+     * both come on the same reading. A plug already in at a start doesn't count, and one not read is no plug-out.
+     */
     private void autoOpen(SharedPreferences p, Snapshot last, Snapshot s, boolean parked) {
         if (fast) return;
         boolean pluggedIn = last != null && last.raw.get("STD_CHA") != null && !last.plugged && s.plugged
             && s.time >= last.time && s.time - last.time <= 60000;
-        boolean arrival = parked && p.getBoolean("openAtPlaces", false);
+        boolean arrival = parked && fence.at == 0 && p.getBoolean("openAtHome", false);
         if (!arrival && !(pluggedIn && p.getBoolean("openOnPlug", false))) return;
         try {
-            if (!((android.os.PowerManager) getSystemService(POWER_SERVICE)).isScreenOn()) return;
+            if (!screenOn(this)) return;
             if (arrival) StarKey.openOnArrival(this);
             else StarKey.open(this, true);
         } catch (Throwable t) { CarWriter.log(this, "automatic open: " + HevSource.root(t)); }
     }
+
+    static boolean screenOn(Context c) { return ((android.os.PowerManager) c.getSystemService(POWER_SERVICE)).isScreenOn(); }
 
     // ------------------------------------------------------------ places by position
 
@@ -283,6 +297,7 @@ public final class Monitor extends Service {
         sessions.where = ok ? places[at].name : "";
         sessions.whereRate = ok ? places[at].rate : Float.NaN;
         sessions.whereTou = ok && places[at].tou.on ? places[at].tou : null;
+        sessions.whereWinter = ok && places[at].winter.on ? places[at].winter : null;
     }
 
     /** the geofence as of this reading: made if needed, and out of a place the car has driven away from */
@@ -321,7 +336,7 @@ public final class Monitor extends Service {
         }
         final Changes ch = Changes.between(ChargePlan.fromCar(s), want);
         if (ch.none()) {
-            notice(here + ": the car already has " + want.name + "'s settings");
+            notice(here + " \u00b7 nothing to change");
             return;
         }
         final Context ctx = this;
@@ -349,12 +364,72 @@ public final class Monitor extends Service {
         if (msg == null) return;
         CarWriter.log(this, "plug-in reminder: " + msg);
         // a toast lasts about 3.5 s; three in a row keep it up about 10 s, long enough to see while parking
-        for (int i = 0; i < 3; i++) StarKey.toast(this, "Kilowatch: " + msg);
+        StarKey.say(this, com.nemesis.kilowatch.core.Say.NOTICE, "Kilowatch: " + msg, 3);
+    }
+
+    /** how often the parked car is woken (core/Wakes); null: not yet, or the owner doesn't want to hear about it */
+    static com.nemesis.kilowatch.core.Wakes wakes;
+
+    private void wakes(Snapshot s) {
+        SharedPreferences p = getSharedPreferences("settings", MODE_PRIVATE);
+        if (!p.getBoolean("wakeWarn", true)) { wakes = null; return; }
+        if (wakes == null) wakes = new com.nemesis.kilowatch.core.Wakes(p.getString("wakes", ""));
+        boolean was = wakes.open;
+        boolean tell = wakes.step(s.time, s.carOn, s.asleep ? Float.NaN : s.soc);
+        if (wakes.open && !was) CarWriter.log(this, "the head unit was woken " + wakes.count + " times in 24 hours while parked");
+        saveWakes(this);
+        if (tell) StarKey.say(this, com.nemesis.kilowatch.core.Say.NOTICE, "Kilowatch: Something keeps waking your car while it's parked. Open Kilowatch to see more.", 2);
+    }
+
+    static void saveWakes(Context c) {
+        String v = wakes == null ? null : wakes.save();
+        if (v != null) c.getSharedPreferences("settings", MODE_PRIVATE).edit().putString("wakes", v).apply();
+    }
+
+    /** the battery conditioning setting, watched (core/KeepConditioning); null: not yet, or changes are off */
+    static com.nemesis.kilowatch.core.KeepConditioning keep;
+
+    /** found off with nobody there to turn it off: back on (Settings > Changing settings), or the owner is asked, in Park */
+    private void keepConditioning(Snapshot s) {
+        final SharedPreferences p = getSharedPreferences("settings", MODE_PRIVATE);
+        if (!CarWriter.allowed(this)) { keep = null; return; }
+        boolean on = p.getBoolean("keepConditioning", false);
+        if (keep == null) keep = new com.nemesis.kilowatch.core.KeepConditioning(p.getBoolean("keepWanted", on));
+        ChargePlan now = ChargePlan.fromCar(s), want = new ChargePlan();
+        int what = keep.step(now.conditioning, s.carOn, s.carOn || screenOn(this), s.park, on, android.os.SystemClock.elapsedRealtime());
+        saveKeep(this);
+        if (what == com.nemesis.kilowatch.core.KeepConditioning.ASK) {
+            CarWriter.log(this, "battery conditioning went off with nobody at the screen: asking");
+            try { if (!fast && screenOn(this)) StarKey.open(this, true); } catch (Throwable t) { CarWriter.log(this, "asking about conditioning: " + HevSource.root(t)); }
+        } else if (what == com.nemesis.kilowatch.core.KeepConditioning.TELL)
+            StarKey.say(this, com.nemesis.kilowatch.core.Say.NOTICE, "Kilowatch: The Battery Conditioning setting was turned off. You can turn it back on when you park.", 2);
+        if (what != com.nemesis.kilowatch.core.KeepConditioning.SEND) return;
+        want.conditioning = 1;
+        final Changes ch = Changes.between(now, want);
+        final Context ctx = this;
+        new Thread(new Runnable() {
+            public void run() {
+                CarWriter.log(ctx, "battery conditioning went off with nobody at the screen: turning it back on");
+                List<String> r = CarWriter.send(ctx, new HevSource(), ch);
+                if (r.contains("Battery Conditioning setting on")) StarKey.say(ctx, com.nemesis.kilowatch.core.Say.DONE, "Kilowatch: The Battery Conditioning setting was off. It's back on.", 1);
+            }
+        }, "kilowatch-conditioning").start();
+    }
+
+    static void saveKeep(Context c) {
+        SharedPreferences p = c.getSharedPreferences("settings", MODE_PRIVATE);
+        if (keep != null && (!p.contains("keepWanted") || keep.wanted != p.getBoolean("keepWanted", false))) p.edit().putBoolean("keepWanted", keep.wanted).apply();
+    }
+
+    /** the switch: turned on, it's asking for it, also if it's off at the moment */
+    static void keepSwitch(Context c, boolean on) {
+        c.getSharedPreferences("settings", MODE_PRIVATE).edit().putBoolean("keepConditioning", on).apply();
+        if (on && keep != null) { keep.wanted = true; saveKeep(c); }
     }
 
     /** every line of CarWriter.send's read-back says the car took it */
     static boolean took(List<String> r) {
-        for (String x : r) if (!x.matches("(Charge limits|Charging current|Off-peak hours|Departures) set.*|Battery conditioning (on|off).*")) return false;
+        for (String x : r) if (!x.matches("(Charge limits|Charging current|Off-peak hours|Departures) set.*|Battery Conditioning setting (on|off).*")) return false;
         return !r.isEmpty();
     }
 
@@ -363,6 +438,9 @@ public final class Monitor extends Service {
         for (String x : r) if (!took(java.util.Collections.singletonList(x))) b.append(b.length() > 0 ? ". " : "").append(x);
         return b.toString();
     }
+
+    /** for the screen to show as a pop-up (StarKey.say): { kind, text } */
+    static volatile Object[] said;
 
     static synchronized void notice(String text) {
         chargeNotice = null;
@@ -386,21 +464,19 @@ public final class Monitor extends Service {
     }
 
     private void logRaw(Snapshot s) {
-        StringBuilder b = new StringBuilder();
-        for (Map.Entry<String, Integer> e : s.raw.entrySet()) b.append(e.getKey()).append('=').append(e.getValue()).append(' ');
+        Map<String, String> now = new java.util.LinkedHashMap<String, String>();
+        for (Map.Entry<String, Integer> e : s.raw.entrySet()) now.put(e.getKey(), String.valueOf(e.getValue()));
         // groups as name=a:b:c, so the charge settings' raw values can be checked too
         for (Map.Entry<String, int[]> e : s.groups.entrySet()) {
-            b.append(e.getKey()).append('=');
+            StringBuilder b = new StringBuilder();
             int[] v = e.getValue();
             for (int i = 0; i < v.length; i++) b.append(i > 0 ? ":" : "").append(v[i]);
-            b.append(' ');
+            now.put(e.getKey(), b.toString());
         }
-        String now = b.toString();
-        if (now.equals(lastRaw)) return;
-        lastRaw = now;
         File f = new File(getFilesDir(), "signals.csv");
-        if (f.length() > 2_000_000) f.renameTo(new File(getFilesDir(), "signals.1.csv"));
-        new FileStore(getFilesDir()).append("signals.csv", s.time + "," + s.state + "," + now.trim());
+        boolean newFile = f.length() > 2_000_000 && f.renameTo(new File(getFilesDir(), "signals.1.csv")) || f.length() == 0;
+        String line = raw.line(s.time, String.valueOf(s.state), now, newFile);
+        if (line != null) new FileStore(getFilesDir()).append("signals.csv", line);
     }
 
     /** files in the app's own data folder */
@@ -489,6 +565,19 @@ public final class Monitor extends Service {
 
     private final com.nemesis.kilowatch.core.ChargeEnd chargeEnd = new com.nemesis.kilowatch.core.ChargeEnd();
 
+    /** a fast charge begun on a cold battery (core/ColdCharge) */
+    private final com.nemesis.kilowatch.core.ColdCharge cold = new com.nemesis.kilowatch.core.ColdCharge();
+
+    private void coldCharge(Snapshot s) {
+        SharedPreferences p = getSharedPreferences("settings", MODE_PRIVATE);
+        if (PrecondControl.state.phase != com.nemesis.kilowatch.core.Precondition.Phase.OFF) cold.tried(s.time);
+        String msg = cold.step(s, p.getLong("coldSaid", 0), Format.temp(s, s.battTempC));
+        if (msg == null) return;
+        p.edit().putLong("coldSaid", s.time).apply();
+        CarWriter.log(this, "fast charging began on a cold battery (" + s.battTempC + " \u00b0C)");
+        StarKey.say(this, com.nemesis.kilowatch.core.Say.INFO, "Kilowatch: " + msg, 3);
+    }
+
     /**
      * The car's own pop-up (over any screen) when a charge ends while still plugged in:
      * complete, or stopped short of the limit. Not after a stop asked for from Kilowatch, which
@@ -535,8 +624,7 @@ public final class Monitor extends Service {
         if (!settings.getBoolean("chargeEndPopup", true)) return;
         chargeNotice(msg, s, waiting);
         // a toast lasts about 3.5 s; sent twice in a row it stays up about 7 s
-        StarKey.toast(this, "Kilowatch: " + msg);
-        StarKey.toast(this, "Kilowatch: " + msg);
+        StarKey.say(this, chargeEnd.complete ? com.nemesis.kilowatch.core.Say.DONE : com.nemesis.kilowatch.core.Say.NOTICE, "Kilowatch: " + msg, 2);
     }
     /**
      * Once: sessions logged on a car showing miles before 2026-12-18 kept the odometer 1.609×

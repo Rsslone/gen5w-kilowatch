@@ -41,6 +41,13 @@ public final class Precondition {
     /** while warming: the battery temperature it started at, and the latest change (whole C) */
     public int startC = Integer.MIN_VALUE, lastC = Integer.MIN_VALUE;
     public long startAt, lastAt;
+    /** the first degree's end: from there it warms steadily; before it the coolant is still warming up, which took twice as long per degree */
+    public int firstC = Integer.MIN_VALUE;
+    public long firstAt, seenAt;
+    /** minutes a degree takes: about 2.5 until this car's own warm-ups say (an owner's 46 minutes, 2026-12-31); kept by PrecondControl */
+    public float perC = 2.5f;
+    /** degrees' worth of trust in perC next to what's measured this time */
+    private static final int TRUST = 4;
 
     public Phase phase = Phase.OFF;
     public long since;            // when phase last changed
@@ -56,7 +63,7 @@ public final class Precondition {
         if (starter == null) return "Switch on “Let Kilowatch change charge settings” (Settings) first.";
         if (s == null) return "No reading from the car yet.";
         if (!s.carOn) return "Switch the car on (READY) first.";
-        if (!s.conditioning) return "Turn Battery conditioning on in the charge plan first.";
+        if (!s.conditioning) return "Turn the Battery Conditioning setting on in Plan first.";
         if (s.condActive < 0) return "The car isn't reporting its conditioning status.";
         if (s.condActive == 1) return null;   // already running: the switch just shows it
         if (s.battTempC != Integer.MIN_VALUE && s.battTempC >= WARM_C) return "The battery is already warm; the car won't heat it.";
@@ -87,7 +94,7 @@ public final class Precondition {
         boolean on = running(s);
         if ((phase == Phase.STARTING || phase == Phase.ON) && s != null) {
             if (!s.carOn) { set(Phase.STOPPING, now, "The car was switched off: conditioning cancelled."); return 'x'; }
-            if (!s.conditioning) { set(Phase.STOPPING, now, "Battery conditioning was turned off: request cancelled."); return 'x'; }
+            if (!s.conditioning) { set(Phase.STOPPING, now, "The Battery Conditioning setting was turned off: request cancelled."); return 'x'; }
         }
         switch (phase) {
             case STARTING:
@@ -135,11 +142,25 @@ public final class Precondition {
     /** follows the battery temperature while it warms, for the progress bar */
     public void track(Snapshot s, long now) {
         boolean warming = running(s) || phase == Phase.STARTING || phase == Phase.ON;
-        if (!warming) { startC = lastC = Integer.MIN_VALUE; return; }
+        // a fast charge warms it by itself, and much faster: nothing to learn a warm-up's pace from
+        if (!warming || s != null && s.charging && s.fast) { learn(); startC = lastC = firstC = Integer.MIN_VALUE; return; }
+        seenAt = now;
         int t = s == null ? Integer.MIN_VALUE : s.battTempC;
         if (t == Integer.MIN_VALUE) return;
         if (startC == Integer.MIN_VALUE) { startC = lastC = t; startAt = lastAt = now; }
-        else if (t != lastC) { lastC = t; lastAt = now; }
+        else if (t != lastC) {
+            if (firstC == Integer.MIN_VALUE && t > startC) {   // several degrees at once: it wasn't watched, so the time from the start is all there is
+                boolean one = t == startC + 1;
+                firstC = one ? t : startC; firstAt = one ? now : startAt;
+            }
+            lastC = t; lastAt = now;
+        }
+    }
+
+    /** a warm-up of five degrees or more: half of what's expected of the next one */
+    private void learn() {
+        int up = firstC == Integer.MIN_VALUE ? 0 : lastC - firstC;
+        if (up >= 5 && lastAt > firstAt) perC = Math.max(1, Math.min(8, (perC + (lastAt - firstAt) / 60000f / up) / 2));
     }
 
     /** 0..1 from where the warming started to WARM_C, or -1 if no temperature yet */
@@ -152,12 +173,13 @@ public final class Precondition {
         return Math.max(0, Math.min(1, (t - from) / (float) (WARM_C - from)));
     }
 
-    /** minutes until WARM_C at the rate seen so far, or -1 before it has risen a degree */
+    /** minutes until WARM_C, at the rate since the first degree and what this car usually takes; -1 before it has risen a degree */
     public int minutesLeft() {
-        if (startC == Integer.MIN_VALUE || lastC <= startC || lastAt <= startAt) return -1;
+        if (startC == Integer.MIN_VALUE || lastC <= startC || firstC == Integer.MIN_VALUE) return -1;
         if (lastC >= WARM_C) return 0;
-        double perMs = (lastC - startC) / (double) (lastAt - startAt);
-        return (int) Math.ceil((WARM_C - lastC) / perMs / 60000.0);
+        double per = (TRUST * perC + (lastAt - firstAt) / 60000.0) / (TRUST + lastC - firstC);
+        double since = Math.min(per, (seenAt - lastAt) / 60000.0);   // counts down between two degrees too
+        return (int) Math.max(1, Math.ceil((WARM_C - lastC) * per - since));
     }
 
     /** below this the battery charges noticeably slower on a fast charger: worth suggesting */

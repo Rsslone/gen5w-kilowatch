@@ -112,5 +112,5 @@ turns it on again, and it's logged so it can be sent in.
     about half of what he paid). A wrong price breaks rule 2, so: hours from the plan, price typed from the bill, "check this against your bill" before it's used.
   - By utility and plan name, picked by the owner. The car's position never leaves it.
   - Not from the head unit: its old HTTPS may not reach the site, and the key can't ship in the app. A page on the phone or our own list of plans in the repo, then into the car.
-  - `TimeOfUse` first needs seasons (summer and winter hours and prices) and holidays; tiers (price by the month's use) stay out.
+  - Seasons are there (`core/Winter`, summer and winter hours and prices) and holidays (`core/Holidays`); tiers (price by the month's use) stay out.
   - Plans that change by the hour (day-ahead prices) are another feature. Public chargers: what the owner paid there last time.

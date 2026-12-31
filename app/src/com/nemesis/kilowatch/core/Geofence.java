@@ -35,7 +35,7 @@ public final class Geofence {
         return false;
     }
 
-    static boolean awayFrom(double lat, double lon, float accuracy, ChargePlan[] places) {
+    public static boolean awayFrom(double lat, double lon, float accuracy, ChargePlan[] places) {
         if (!awayArmed(places) || Float.isNaN(accuracy)) return false;
         for (int i = 0; i < places.length - 1; i++) {
             ChargePlan p = places[i];

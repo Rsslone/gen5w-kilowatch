@@ -13,7 +13,7 @@
 #   off:  only if the key still sends one of Kilowatch's actions, back to the noted one (else "None")
 # It also deletes the drive log from the copies of the app's data that preun.sh and post.sh keep, when the
 # owner deletes it in the app (files/forget-drives): those are root's, the app can't.
-# It reads two small files every few seconds and sends nothing to the car's network: a press
+# It looks at two small files every few seconds and sends nothing to the car's network: a press
 # only sends the action as a broadcast, as the car's own button settings make it do.
 # Output goes to NEMESIS's service log: nemesis log service kilowatch/star-wheel
 # KWT_STAR_PASSES=N stops after N passes (off-car test; unset = forever).
@@ -31,7 +31,7 @@ PORT=com.nemesis.kilowatch.action.CHARGE_PORT
 OPEN=com.nemesis.kilowatch.action.OPEN
 ENERGY=com.nemesis.kilowatch.action.OPEN_ENERGY
 WHEEL_NONE=com.mobis.intent.action.SWRC_CUSTOM_SHORTCUT
-POLL=${KWT_STAR_POLL:-2}
+POLL=${KWT_STAR_POLL:-5}   # the app waits 15 s for it
 PASSES=${KWT_STAR_PASSES:-0}
 mkdir -p "$STATE" 2>/dev/null
 
@@ -63,12 +63,17 @@ apply() {
     esac
 }
 
+# the shell's own read, no cat: this runs for as long as the head unit is on, and a request is rare
+seen=""
+[ -f "$SEEN" ] && read -r seen < "$SEEN" 2>/dev/null
 n=0
 while :; do
-    req=$(cat "$REQ" 2>/dev/null)
-    if [ -n "$req" ] && [ "$req" != "$(cat "$SEEN" 2>/dev/null)" ]; then
+    req=""
+    [ -f "$REQ" ] && read -r req < "$REQ" 2>/dev/null
+    if [ -n "$req" ] && [ "$req" != "$seen" ]; then
         apply "${req%% *}"
         echo "$req" > "$SEEN"
+        seen=$req
     fi
     if [ -f "$FORGET" ]; then
         for k in keep keep.last keep.new; do rm -f "$STATE/$k/files/drives.csv" "$STATE/$k/files/drive.csv" "$STATE/$k/files/forget-drives"; done
