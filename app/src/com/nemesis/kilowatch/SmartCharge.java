@@ -657,6 +657,12 @@ final class SmartCharge {
 
         // just enough for tomorrow: the AC limit for the usual day out from here
         int chargeTo = s.targetAc;
+        // A full charge will raise the target to 100 %: plan the schedule for 100 % from the
+        // start so the window is not too short while waiting for the car to read the limit back.
+        {
+            com.nemesis.kilowatch.core.FullCharge fc0 = FullChargeControl.get(c);
+            if ((fc0.active() || fc0.once) && chargeTo < 100) chargeTo = 100;
+        }
         int lowered = -1;
         if ((parts & LIMIT) != 0 && enough(c)) {
             com.nemesis.kilowatch.core.FullCharge fc = FullChargeControl.get(c);
