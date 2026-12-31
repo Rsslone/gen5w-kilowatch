@@ -57,13 +57,12 @@ public final class JustInTime {
             // The floor can be reached after the owner's overnight window opened.
             if (oStart < 0 && Tonight.inside(ownerWindow, minuteOfDay(now, tz))) oStart = now;
             if (oStart < 0) { why = "your off-peak hours don't start before you leave"; return null; }
-            if (ownerOnly) {
-                // "only during off-peak": the car stops at the owner's end, so the charge has to be done by then
-                long oEnd = occurrence(ownerWindow[1], oStart, oStart + 24 * 3600000L, tz);
-                if (oEnd > 0) {
-                    end = oEnd;
-                    if (oEnd < ready) ready = oEnd;
-                }
+            // done by the end of the owner's hours: with "only during off-peak" the car stops there, and with "prioritize"
+            // it would go on at a dearer rate (until 0.2.3 it was planned that way)
+            long oEnd = occurrence(ownerWindow[1], oStart, oStart + 24 * 3600000L, tz);
+            if (oEnd > 0) {
+                if (ownerOnly) end = oEnd;
+                if (oEnd < ready) ready = oEnd;
             }
         }
         // Match Tonight's duration. Pick the closest slot, leaving at least five

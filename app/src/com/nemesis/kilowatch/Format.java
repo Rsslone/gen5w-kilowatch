@@ -17,6 +17,14 @@ final class Format {
         return String.format(Locale.US, "%." + decimals + "f", v);
     }
 
+    /** with a real minus sign, and never "-0.0": what rounds to nothing has no direction */
+    static String signed(float v, int decimals) {
+        String t = num(Math.abs(v), decimals);
+        return v < 0 && !zero(v, decimals) ? "\u2212" + t : t;
+    }
+
+    static boolean zero(float v, int decimals) { return Math.round(Math.abs(v) * Math.pow(10, decimals)) == 0; }
+
     /** a battery level, as the car shows it */
     static String pct(float v) {
         return Float.isNaN(v) || v < 0 ? DASH : String.valueOf(com.nemesis.kilowatch.core.Level.whole(v));

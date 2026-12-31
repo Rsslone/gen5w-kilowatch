@@ -22,11 +22,12 @@ public final class TimeOfUse {
     public final List<TimeOfUse> more = new ArrayList<TimeOfUse>();   // the other windows, empty in those
     public int start = 9 * 60, end = 17 * 60;          // minutes of the day, 30-minute steps
     public boolean[] days = { true, true, true, true, true, true, true };   // Mon..Sun
+    public int holidays;                                // the first window's: days that count as a Sunday (Holidays), for all of them; 0: none
     public float rate = 0f;                             // $/kWh inside the window (0: free)
 
     public TimeOfUse copy() {
         TimeOfUse t = new TimeOfUse();
-        t.on = on; t.start = start; t.end = end; t.days = days.clone(); t.rate = rate;
+        t.on = on; t.start = start; t.end = end; t.days = days.clone(); t.rate = rate; t.holidays = holidays;
         for (TimeOfUse w : more) t.more.add(w.copy());
         return t;
     }
@@ -65,18 +66,32 @@ public final class TimeOfUse {
         return at(c);
     }
 
+    private int[] asked;   // the day, the holidays, and whether it and the day before are one
+
     private TimeOfUse at(Calendar c) {
         int m = c.get(Calendar.HOUR_OF_DAY) * 60 + c.get(Calendar.MINUTE), d = (c.get(Calendar.DAY_OF_WEEK) + 5) % 7;   // Monday 0 .. Sunday 6
-        if (covers(d, m)) return this;
-        for (int i = 0; i < more.size(); i++) if (more.get(i).covers(d, m)) return more.get(i);
+        int before = (d + 6) % 7;
+        if (holidays != 0) {   // a holiday goes by Sunday's hours, also for what began on it and runs on past midnight
+            int key = c.get(Calendar.YEAR) * 400 + c.get(Calendar.DAY_OF_YEAR);
+            int[] k = asked;   // asked for every minute of a charge while off: worked out once a day
+            if (k == null || k[0] != key || k[1] != holidays) {
+                Calendar y = (Calendar) c.clone();
+                y.add(Calendar.DATE, -1);
+                asked = k = new int[] { key, holidays, Holidays.on(holidays, c) ? 1 : 0, Holidays.on(holidays, y) ? 1 : 0 };
+            }
+            if (k[2] == 1) d = 6;
+            if (k[3] == 1) before = 6;
+        }
+        if (covers(d, before, m)) return this;
+        for (int i = 0; i < more.size(); i++) if (more.get(i).covers(d, before, m)) return more.get(i);
         return null;
     }
 
-    private boolean covers(int d, int m) {
+    private boolean covers(int d, int before, int m) {
         if (start == end) return days[d];   // same start and end: the whole day
         if (start < end) return m >= start && m < end && days[d];
         // crosses midnight: before midnight it's the window of that day, after it the window of the day before
-        return m >= start ? days[d] : m < end && days[(d + 6) % 7];
+        return m >= start ? days[d] : m < end && days[before];
     }
 
     /** whether the time (ms) falls inside a window */
@@ -111,6 +126,37 @@ public final class TimeOfUse {
         return new float[] { in / (float) n, in == 0 ? rate : mixed ? (float) (sum / in) : first, free / (float) n, mixed ? 1 : 0 };
     }
 
+    /**
+     * The cheapest hours of a weekday and of a weekend day, { { start, end }, { start, end } } in minutes: the longest stretch at the lowest rate,
+     * over midnight too. A day that costs the same all through takes the other's; null when both do. base: the rate outside the windows.
+     */
+    public int[][] cheapest(float base) {
+        if (!on) return null;
+        int[] wd = cheapest(base, 2, 1), we = cheapest(base, 6, 5);
+        if (wd == null && we == null) return null;
+        return new int[][] { wd == null ? we : wd, we == null ? wd : we };
+    }
+
+    private int[] cheapest(float base, int d, int before) {
+        final int n = 48;
+        float[] v = new float[n];
+        float low = Float.MAX_VALUE, top = -1;
+        for (int i = 0; i < n; i++) {
+            v[i] = base;
+            for (TimeOfUse w : windows()) if (w.covers(d, before, i * 30)) { v[i] = w.rate; break; }
+            low = Math.min(low, v[i]); top = Math.max(top, v[i]);
+        }
+        if (!(top > low)) return null;
+        int at = -1, most = 0;
+        for (int i = 0; i < n; i++) {
+            if (v[i] != low || v[(i + n - 1) % n] == low) continue;   // not where a stretch begins
+            int k = 0;
+            while (v[(i + k) % n] == low) k++;
+            if (k > most) { most = k; at = i; }
+        }
+        return new int[] { at * 30, (at + most) % n * 30 };
+    }
+
     /** only the windows cheaper than the usual rate (all when it isn't known), null when there are none */
     public TimeOfUse cheaper(float base) {
         if (!on) return null;
@@ -120,6 +166,7 @@ public final class TimeOfUse {
             TimeOfUse k = w.one();
             if (r == null) r = k; else r.more.add(k);
         }
+        if (r != null) r.holidays = holidays;
         return r;
     }
 
@@ -179,9 +226,10 @@ public final class TimeOfUse {
         return (h % 12 == 0 ? 12 : h % 12) + (mm == 0 ? "" : ":" + (mm < 10 ? "0" : "") + mm) + (h < 12 ? " AM" : " PM");
     }
 
-    /** one field of a saved place: on,start,end,days bits,rate; the other windows after it, each behind a ";" */
+    /** one field of a saved place: on,start,end,days bits,rate and holidays if any; the other windows after it, each behind a ";" */
     public String encode() {
         StringBuilder b = new StringBuilder(line());
+        if (holidays != 0) b.append(',').append(holidays);
         for (TimeOfUse w : more) b.append(';').append(w.line());
         return b.toString();
     }
@@ -216,6 +264,7 @@ public final class TimeOfUse {
             for (int i = 0; i < 7; i++) t.days[i] = (b >> i & 1) == 1;
             float r = Float.parseFloat(p[4]);
             t.rate = r >= 0 && r < 100 ? r : 0;
+            if (p.length > 5) t.holidays = Integer.parseInt(p[5]) & Holidays.ALL;
         } catch (NumberFormatException e) {
             return null;
         }

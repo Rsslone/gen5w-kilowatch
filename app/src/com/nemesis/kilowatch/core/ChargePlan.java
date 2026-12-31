@@ -110,6 +110,7 @@ public final class ChargePlan {
     public double lat = Double.NaN, lon = Double.NaN;   // a place's spot (geofence), on the car only
     public int radius = 150;                   // metres
     public float rate = Float.NaN;             // a place's charging cost, $/kWh; NaN: the owner's AC/DC rates
+    public Winter winter = new Winter();       // other prices in winter; then rate and tou are summer's
     public TimeOfUse tou = new TimeOfUse();    // a place's hours with another rate (e.g. free from solar), off by default
 
     /** what the car has now; fields it doesn't report stay unset */
@@ -199,7 +200,7 @@ public final class ChargePlan {
         p.weekend = weekend == null ? null : weekend.clone();
         p.offPeakMode = offPeakMode; p.conditioning = conditioning; p.exactMode = exactMode;
         for (int k = 0; k < 2; k++) p.deps[k] = deps[k].copy();
-        p.lat = lat; p.lon = lon; p.radius = radius; p.rate = rate; p.tou = tou.copy();
+        p.lat = lat; p.lon = lon; p.radius = radius; p.rate = rate; p.tou = tou.copy(); p.winter = winter.copy();
         p.econRaw = econRaw == null ? null : econRaw.clone();
         p.departRaw = departRaw == null ? null : departRaw.clone();
         return p;
@@ -240,7 +241,7 @@ public final class ChargePlan {
 
     // ------------------------------------------------------------ saving presets and places
 
-    /** one line: name|ac|dc|current|wd start,end|we start,end|dep0|dep1|lat,lon,radius|rate|time of use (dep: set,min,days,on,climate,defrost,temp) */
+    /** one line: name|ac|dc|current|wd start,end|we start,end|dep0|dep1|lat,lon,radius|rate|time of use|off-peak mode|winter's prices, if any (dep: set,min,days,on,climate,defrost,temp) */
     public String encode() {
         StringBuilder b = new StringBuilder();
         b.append(name.replace('|', '/')).append('|').append(acLimit).append('|').append(dcLimit).append('|').append(current).append('|');
@@ -257,7 +258,17 @@ public final class ChargePlan {
         b.append('|').append(Float.isNaN(rate) ? "" : String.valueOf(rate));
         b.append('|').append(tou.encode());
         b.append('|').append(offPeakMode);
+        String w = winter.encode();
+        if (!w.isEmpty()) b.append('|').append(w);
         return b.toString();
+    }
+
+    /** this place with the prices of that time of the year in rate and tou, to show or go by; never to save */
+    public ChargePlan pricedAt(long time) {
+        if (!winter.at(time)) return this;
+        ChargePlan p = copy();
+        p.rate = winter.rate; p.tou = winter.tou.copy();
+        return p;
     }
 
     public static ChargePlan decode(String line) {
@@ -288,11 +299,27 @@ public final class ChargePlan {
             }
             if (p.length > 10) c.tou = TimeOfUse.decode(p[10]);
             if (p.length > 11 && !p[11].isEmpty()) { int m = Integer.parseInt(p[11]); c.offPeakMode = modeOn(m) ? m : -1; }
-            return c;
+            if (p.length > 12) c.winter = Winter.decode(p[12]);
+            return c.sane();
         } catch (RuntimeException e) {
             return null;
         }
     }
+
+    /** a line from a file (a backup, the setup page): nothing the car or a screen can't take, whatever is in it */
+    private ChargePlan sane() {
+        acLimit = limit(acLimit); dcLimit = limit(dcLimit);
+        if (current < 0 || current >= CURRENT.length) current = -1;
+        if (weekday != null && !day(weekday) || weekend != null && !day(weekend)) weekday = weekend = null;   // both or neither: left as the car has them
+        for (Departure d : deps) if (d.minutes < 0 || d.minutes >= 1440) d.minutes = -1;
+        if (!(Math.abs(lat) <= 90 && Math.abs(lon) <= 180)) lat = lon = Double.NaN;
+        radius = Math.max(50, Math.min(1000, radius));
+        return this;
+    }
+
+    private static int limit(int v) { return v < 0 ? -1 : Math.max(50, Math.min(100, v)); }
+
+    private static boolean day(int[] w) { return w[0] >= 0 && w[0] < 1440 && w[1] >= 0 && w[1] < 1440; }
 
     private static String win(int[] w) {
         return w == null ? "" : w[0] + "," + w[1];

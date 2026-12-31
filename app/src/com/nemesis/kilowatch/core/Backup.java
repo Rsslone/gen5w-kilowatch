@@ -32,7 +32,7 @@ public final class Backup {
     private static final int MOST = 40 << 20, FILES = 200;   // unpacked; a real one is a few MB
 
     private static final Set<String> KEEP = new HashSet<String>(java.util.Arrays.asList(
-        "homeRate", "publicRate", "packOwn", "careHigh", "driveLog", "chargeEndPopup", "plugReminder", "plugBelow", "openOnPlug", "headHold", "wheelHold", "hwDraw", "ccncLook", "carColor", "energyView",
+        "homeRate", "publicRate", "packOwn", "careHigh", "driveLog", "chargeEndPopup", "keepConditioning", "wakeWarn", "plugReminder", "plugBelow", "openOnPlug", "openAtHome", "costAsk", "headHold", "wheelHold", "hwDraw", "ccncLook", "carColor", "energyView",
         "smartOn", "smartEnough", "smartWarm", "smartFloor", "smartExtra", "dayBuffer", "readyMargin", "smartScheduled", "smartFallback", "smartStopWait", "smartWarmBelow", "smartWarmTemp", "smartKw", "smartBuffer",
         "mqttHost", "mqttPort", "mqttUser", "mqttTopic", "mqttEvery", "racerBest"));
 
@@ -46,6 +46,7 @@ public final class Backup {
 
     public long made;                     // when
     public String version = "";           // of the app that made it
+    public String needs = "";             // the oldest version that knows everything in it, if it says
     public final Map<String, String> files = new TreeMap<String, String>();
     /** prefs file, then key: Boolean, Integer, Long, Float or String */
     public final Map<String, Map<String, Object>> settings = new TreeMap<String, Map<String, Object>>();
@@ -148,12 +149,26 @@ public final class Backup {
         return b;
     }
 
+    /** does it have settings this version of the app doesn't know: they'd be left out without a word */
+    public boolean newerThan(String app) {
+        int[] a = numbers(app), n = numbers(needs);
+        if (a == null || n == null) return false;
+        for (int i = 0; i < 3; i++) if (a[i] != n[i]) return a[i] < n[i];
+        return false;   // a beta has what its release has
+    }
+
+    private static int[] numbers(String v) {
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("(\\d{1,6})\\.(\\d{1,6})\\.(\\d{1,6}).*").matcher(v == null ? "" : v);
+        return !m.matches() ? null : new int[] { Integer.parseInt(m.group(1)), Integer.parseInt(m.group(2)), Integer.parseInt(m.group(3)) };
+    }
+
     private boolean info(String t) {
         String[] l = t.split("\n");
         if (!l[0].equals(FORMAT)) return false;
         for (String x : l) {
             if (x.startsWith("made ")) made = Long.parseLong(x.substring(5).trim());
             if (x.startsWith("version ")) version = x.substring(8).trim();
+            if (x.startsWith("needs ")) needs = x.substring(6).trim();
         }
         return true;
     }

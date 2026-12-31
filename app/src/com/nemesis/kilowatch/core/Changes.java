@@ -38,7 +38,7 @@ public final class Changes {
         }
         if (to.conditioning != car.conditioning && to.conditioning >= 0) {
             if (car.conditioning < 0) c.skipped.add("battery conditioning (the car hasn't reported it yet)");
-            else c.add(CONDITIONING, "Battery conditioning", onOff(car.conditioning), onOff(to.conditioning));
+            else c.add(CONDITIONING, "Battery Conditioning setting", onOff(car.conditioning), onOff(to.conditioning));
         }
         boolean win = !Arrays.equals(to.weekday, car.weekday) || !Arrays.equals(to.weekend, car.weekend);
         if (win && !car.hasOffPeak()) c.skipped.add("off-peak hours (the car hasn't reported them yet)");

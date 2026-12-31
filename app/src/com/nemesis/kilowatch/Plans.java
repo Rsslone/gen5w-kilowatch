@@ -18,8 +18,22 @@ final class Plans {
     private Plans() {}
 
     static final int PRESETS = 4;
+    /** only there once its owner has made it their own: as it came it's "Charge to 100% once", which puts the limits back too (Nick, 2026-12-29) */
+    static final int ROAD_TRIP = 1;
     /** the owner's own places, not counting "Anywhere else" */
     static final int MAX_OWN = 7;
+
+    /** the presets on the Plan page, by number */
+    static int[] shown(Context c) {
+        boolean trip = prefs(c).contains("preset" + ROAD_TRIP);
+        return trip ? new int[] { 0, 1, 2, 3 } : new int[] { 0, 2, 3 };
+    }
+
+    /** the AC price wherever nothing better is known: Home's own, else the one from before it had one */
+    static float homeRate(Context c) {
+        float r = own(c) > 0 ? place(c, 0).pricedAt(System.currentTimeMillis()).rate : Float.NaN;
+        return r > 0 ? r : c.getSharedPreferences("settings", Context.MODE_PRIVATE).getFloat("homeRate", 0.17f);
+    }
     static final String[] PRESET_WHAT = { "Everyday limit, full current", "Full for a long drive", "Gentle, for long stays", "Lowest current, quietest" };
 
     /** bumped on every add or delete, so the geofence starts over with the new list */
@@ -82,6 +96,10 @@ final class Plans {
 
     static void savePlace(Context c, int i, ChargePlan p) {
         prefs(c).edit().putString(isElse(c, i) ? "placeElse" : "place" + i, p.encode()).apply();
+        if (i != 0 || isElse(c, 0)) return;
+        float r = homeRate(c);
+        c.getSharedPreferences("settings", Context.MODE_PRIVATE).edit().putFloat("homeRate", r).apply();   // for everything that goes by it
+        if (Monitor.sessions != null) Monitor.sessions.homeRate = r;
     }
 
     /** adds a place before "Anywhere else"; its index, or -1 when there are already MAX_OWN */

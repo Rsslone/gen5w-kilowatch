@@ -9,3 +9,10 @@ services:
     environment:
       KW_MODE: self
     restart: unless-stopped
+    # nothing it doesn't need: only the data folder can be written to
+    read_only: true
+    tmpfs: ["/tmp"]
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    pids_limit: 200

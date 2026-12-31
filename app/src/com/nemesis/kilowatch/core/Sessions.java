@@ -31,17 +31,20 @@ public final class Sessions {
         public float wallKwh = Float.NaN;  // AC: energy from the wall, charging losses included; the cost is for this. NaN: DC, or before 0.1.2
         public float wallFull = Float.NaN; // AC: kWh from the wall for 0 to 100 % at this session's measured rate (Wall); NaN: not measured
         public float freeKwh;          // of touKwh, in hours that are free
+        public float total = Float.NaN; // paid for the whole charge, as the owner typed it; NaN: worked out from the rate
+        public float hourly = Float.NaN; // a charger that bills by time: $ an hour while it charges, in place of the rate (Nick, 2026-12-29)
         public boolean touMixed;       // touKwh went in at more than one rate; touRate is then the average
         public float shown;            // while open: kwh with the power added up since the level's last step (Added), for the screen; never logged
         float touCost;                 // while open: what touKwh cost, before the losses
         float battCost;                // the cost of kwh alone, before the losses
         TimeOfUse tou;                 // while open: the place's hours, for pricing as it charges
+        int season;                    // while open: whose prices it goes by, 1 summer's or 2 winter's; 0: the place has one set, or the owner gave the price
         float lastSoc = Float.NaN;     // while open: the level last priced
         long lastAt;                   // while open: when that was
         boolean resumed;               // carried on after a restart: the range at plug-in isn't known any more
 
         public String csv() {
-            return String.format(Locale.US, "%d,%d,%s,%.1f,%.1f,%.2f,%.2f,%s,%d,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s",
+            return String.format(Locale.US, "%d,%d,%s,%.1f,%.1f,%.2f,%.2f,%s,%d,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s",
                 start, end, kind, soc0, soc1, kwh, cost, Float.isNaN(peakKw) ? "" : String.format(Locale.US, "%.1f", peakKw),
                 estimated ? 1 : 0, place.replace(',', ' '), where.replace(',', ' '),
                 Float.isNaN(rate) ? "" : String.format(Locale.US, "%.3f", rate),
@@ -52,8 +55,22 @@ public final class Sessions {
                 Float.isNaN(wallKwh) ? "" : String.format(Locale.US, "%.2f", wallKwh),
                 Float.isNaN(wallFull) ? "" : String.format(Locale.US, "%.1f", wallFull),
                 freeKwh > 0 ? String.format(Locale.US, "%.2f", freeKwh) : "",
-                touMixed ? "1" : "");
+                touMixed ? "1" : "",
+                Float.isNaN(total) ? "" : String.format(Locale.US, "%.2f", total),
+                Float.isNaN(hourly) ? "" : String.format(Locale.US, "%.2f", hourly));
         }
+
+        /** the owner said what it cost */
+        public boolean priced() { return !Float.isNaN(rate) || !Float.isNaN(total) || !Float.isNaN(hourly); }
+
+        /** the owner gave a total or a price an hour */
+        boolean ownPrice() { return !Float.isNaN(total) || !Float.isNaN(hourly); }
+
+        /** hours from the start to the last time it charged */
+        public float hours() { return Math.max(0, end - start) / 3600000f; }
+
+        /** fast charging, also one that ran while the head unit was off, by how quickly the energy went in */
+        public boolean fast() { return "dc".equals(kind) || ("away".equals(kind) && kwh > Wall.AC_MAX_KW * (end - start) / 3600000f); }
 
         /** the file with this session's samples (time, battery %, kW), one every 30 s */
         public String samplesFile() {
@@ -82,6 +99,8 @@ public final class Sessions {
                     if (p.length > 17 && !p[17].isEmpty()) s.wallFull = Float.parseFloat(p[17]);
                     if (p.length > 18 && !p[18].isEmpty()) s.freeKwh = Float.parseFloat(p[18]);
                     s.touMixed = p.length > 19 && "1".equals(p[19]);
+                    if (p.length > 20 && !p[20].isEmpty()) s.total = Float.parseFloat(p[20]);
+                    if (p.length > 21 && !p[21].isEmpty()) s.hourly = Float.parseFloat(p[21]);
                 } catch (NumberFormatException e) { s.wallKwh = s.wallFull = Float.NaN; }
                 return s;
             } catch (NumberFormatException e) {
@@ -124,6 +143,19 @@ public final class Sessions {
     public float whereRate = Float.NaN;
     /** that place's time-of-use hours, or null */
     public TimeOfUse whereTou;
+    /** that place's prices in winter, or null: then whereRate and whereTou are summer's */
+    public Winter whereWinter;
+
+    private int season(long time) { return whereWinter == null || !whereWinter.on ? 0 : whereWinter.at(time) ? 2 : 1; }
+
+    /** the place's prices at that time of the year, for s from here on */
+    private void takePrices(Session s, long time) {
+        s.season = season(time);
+        s.rate = s.season == 2 ? whereWinter.rate : whereRate;
+        TimeOfUse t = s.season == 2 ? whereWinter.tou : whereTou;
+        s.tou = t != null && t.on ? t.copy() : null;
+        if (s.tou != null && s.touKwh <= 0) s.touRate = s.tou.rate;
+    }
 
     private boolean save;
     private final Wall wall = new Wall();       // the open session's losses, measured as it charges
@@ -279,8 +311,8 @@ public final class Sessions {
         s.soc0 = m.soc; s.soc1 = now.soc;
         s.odoKm = now.odoKm;
         s.outC = now.outsideC;
-        s.where = where; s.rate = whereRate;   // where the car is parked now: where it charged
-        if (whereTou != null && whereTou.on) { s.tou = whereTou.copy(); s.touRate = whereTou.rate; }
+        s.where = where;   // where the car is parked now: where it charged
+        takePrices(s, s.start / 2 + s.end / 2);   // over the day the season changes: the one most of it was in
         finish(s, Float.isNaN(m.cap) ? Decoder.DEFAULT_CAPACITY_KWH : m.cap);
         return s;
     }
@@ -297,6 +329,7 @@ public final class Sessions {
     private boolean log(Session s) {
         String line = s.csv();
         store.append(LOG, line);
+        reload();
         String all = store.read(LOG);
         boolean ok = all != null && all.contains(line);
         if (!ok) { unsaved.add(s); return false; }
@@ -330,6 +363,14 @@ public final class Sessions {
     }
 
     /** the time-of-use hours of the place a recovered session was at (they aren't saved with it) */
+    public void resumePrices(ChargePlan p) {
+        if (resume == null || p == null) return;
+        ChargePlan q = p.pricedAt(resume.end);
+        resumeHours(q.tou);
+        // a price the owner gave stays when the season changes
+        boolean its = Float.isNaN(q.rate) ? Float.isNaN(resume.rate) : Math.abs(q.rate - resume.rate) < 0.0006f;
+        if (p.winter.on && its && !resume.ownPrice()) resume.season = p.winter.at(resume.end) ? 2 : 1;
+    }
     public void resumeHours(TimeOfUse t) {
         if (resume != null && t != null && t.on && !Float.isNaN(resume.touRate)) resume.tou = t.copy();
     }
@@ -394,8 +435,7 @@ public final class Sessions {
                 open.outC = s.outsideC;
                 open.place = place;
                 open.where = where;
-                open.rate = whereRate;
-                if (whereTou != null && whereTou.on) { open.tou = whereTou.copy(); open.touRate = whereTou.rate; }
+                takePrices(open, s.time);
                 lastSample = Long.MIN_VALUE / 2;
             }
             if (Math.abs(s.time - lastSample) >= SAMPLE_EVERY) {
@@ -411,6 +451,10 @@ public final class Sessions {
             boolean ac = s.state == Snapshot.State.AC && !s.powerEstimated;
             float w = wall.add(open.start, s.time, s.soc, ac ? s.powerKw : Float.NaN);
             if (!Float.isNaN(w)) open.wallFull = w;   // else what was measured before a restart stays
+            if (open.season > 0 && where.equals(open.where)) {   // over midnight into the other season: its prices from there on
+                long t = open.lastAt > 0 ? open.lastAt / 2 + s.time / 2 : s.time;   // after a pause, the season most of it was in
+                if (season(t) > 0 && season(t) != open.season) takePrices(open, t);
+            }
             price(open, s.time, capacity(s));
             open.shown = added.add(open.start, s.time, ac ? s.powerKw / lossFactor(open, capacity(s)) : s.powerKw, open.kwh, capacity(s));
             if (save) { store.write(OPEN, open.csv()); save = false; }
@@ -430,11 +474,11 @@ public final class Sessions {
     /** where the car is became known after the session began (no GPS at first): its place and price, from the start */
     private void moveTo(Snapshot s) {
         open.where = where;
-        open.rate = whereRate;
-        open.tou = whereTou != null && whereTou.on ? whereTou.copy() : null;
+        open.hourly = Float.NaN;
         open.touKwh = open.freeKwh = open.touCost = 0;
         open.touMixed = false;
-        open.touRate = open.tou == null ? Float.NaN : open.tou.rate;
+        open.touRate = Float.NaN;
+        takePrices(open, open.start / 2 + open.end / 2);
         finish(open, capacity(s));
         open.touCost = Float.isNaN(open.touRate) ? 0 : open.touKwh * open.touRate;
         open.lastSoc = open.soc1;
@@ -497,7 +541,7 @@ public final class Sessions {
             if (p.length > 4 && p[2].equals("away") && p[3].equals("0.0")) { n++; continue; }
             if (!l.isEmpty()) b.append(l).append('\n');
         }
-        if (n > 0) store.write(LOG, b.toString());
+        if (n > 0) { store.write(LOG, b.toString()); reload(); }
         return n;
     }
 
@@ -530,12 +574,36 @@ public final class Sessions {
             for (int k = 0; k < lines.length; k++) { if (k > 0) b.append('\n'); b.append(lines[k]); }
             String out = b.toString();
             store.write(file, out);
+            reload();
         }
         if (open != null && !Float.isNaN(open.odoKm)) open.odoKm *= f;
         return n;
     }
 
+    /** every logged session, oldest first. Kept in memory: the Energy page asks with every frame. The sessions in it are only to be read */
     public List<Session> history() {
+        int v;
+        synchronized (kept) {
+            if (keptIs) return new ArrayList<Session>(kept);
+            v = version;
+        }
+        List<Session> out = parse();
+        synchronized (kept) {
+            if (v == version) { kept.clear(); kept.addAll(out); keptIs = true; }   // not when it was written to meanwhile
+        }
+        return out;
+    }
+
+    private final List<Session> kept = new ArrayList<Session>();
+    private boolean keptIs;
+    private int version;
+
+    /** the log was written: read it again. For whoever writes it from outside too (a restored backup) */
+    public void reload() {
+        synchronized (kept) { version++; keptIs = false; kept.clear(); }
+    }
+
+    private List<Session> parse() {
         List<Session> out = new ArrayList<Session>();
         String all = store.read(LOG);
         if (all == null) return out;
@@ -571,11 +639,41 @@ public final class Sessions {
     private void losses(Session s, float cap) {
         float h = (s.end - s.start) / 3600000f;
         boolean dc = "dc".equals(s.kind) || ("away".equals(s.kind) && s.kwh > Wall.AC_MAX_KW * h);   // too fast for AC
-        if (dc || !(cap > 0)) { s.wallKwh = Float.NaN; s.cost = s.battCost; return; }
+        if (dc || !(cap > 0)) { s.wallKwh = Float.NaN; s.cost = paid(s, s.battCost); return; }
         if (!(s.wallFull >= 0.95f * cap && s.wallFull <= Wall.MAX * cap)) s.wallFull = Float.NaN;   // less than the battery gained: a bad reading
         float f = lossFactor(s, cap);
         s.wallKwh = s.kwh * f;
-        s.cost = s.battCost * f;
+        s.cost = paid(s, s.battCost * f);
+    }
+
+    private static float paid(Session s, float cost) { return !Float.isNaN(s.total) ? s.total : !Float.isNaN(s.hourly) ? s.hourly * s.hours() : cost; }
+
+    /** a charge by its start: the one running, or from the log; null: not there */
+    public Session find(long start) {
+        if (open != null && open.start == start) return open;
+        for (Session s : parse()) if (s.start == start) return s;   // one of its own: price() writes in it
+        return null;
+    }
+
+    /**
+     * What the owner says a charge cost: a price per kWh, the total or a price an hour (the others NaN). It takes the place of the place's price and
+     * hours. A charge that's running goes on at that price; one from the log is written over in it. Returns it, null: not there.
+     */
+    public Session price(long start, float rate, float total) { return price(start, rate, total, Float.NaN); }
+    public Session price(long start, float rate, float total, float hourly) {
+        Session s = find(start);
+        if (s == null) return null;
+        s.rate = rate; s.total = total; s.hourly = hourly;
+        s.season = 0; s.tou = null; s.touRate = Float.NaN; s.touKwh = s.freeKwh = s.touCost = 0; s.touMixed = false;
+        s.battCost = s.kwh * rateFor(s);
+        s.cost = paid(s, s.wallKwh > 0 && s.kwh > 0 ? s.battCost * s.wallKwh / s.kwh : s.battCost);
+        if (s == open) { store.write(OPEN, s.csv()); return s; }
+        StringBuilder b = new StringBuilder();
+        String all = store.read(LOG);
+        for (String l : all.split("\n")) if (!l.isEmpty()) b.append(l.startsWith(start + ",") ? s.csv() : l).append('\n');
+        store.write(LOG, b.toString());
+        reload();
+        return s;
     }
 
     /** AC: kWh from the wall for each kWh the battery gains */

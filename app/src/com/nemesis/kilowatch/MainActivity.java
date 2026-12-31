@@ -43,6 +43,11 @@ public final class MainActivity extends Activity {
 
     /** the page asked for: a held star key opens the keys' (StarKey.Held), "Open Energy" the Energy page */
     private void keys(Intent i) {
+        if (i != null && i.getBooleanExtra("arrival", false)) {
+            view.go(0);
+            view.invalidate();
+            return;
+        }
         boolean energy = i != null && i.getBooleanExtra("energy", false);
         if (i == null || !energy && !i.getBooleanExtra("keys", false)) return;
         if (energy && view.page == 4) return;
@@ -58,7 +63,7 @@ public final class MainActivity extends Activity {
         if (!kept) keepOn(true);
     }
 
-    /** true when it came up on a plug-in ("Open Kilowatch when you plug in") */
+    /** Automatic open on plug-in or parking. */
     private static boolean byItself(Intent i) { return i != null && i.getBooleanExtra("onPlug", false); }
 
     private boolean kept;

@@ -133,6 +133,139 @@ public class SmartSim {
         HevSource.f.put("TARGET_SOC_QUICK", 160);
     }
 
+    /** the car leaves hours unanswered (an EV6, in the second it's plugged in; its owner's log, 2026-12-29) */
+    static void plugIn(Context c, SharedPreferences sp, long t, int[] dep0) throws Exception {
+        int[] mine = { 23, 0, 7, 0, 23, 0, 7, 0, 0, 0, 0, 0 }, never = { 31, 7, 31, 7, 31, 7, 31, 7, 0, 0, 0, 0 };
+        HevSource.f.put("TARGET_SOC_SLOW", 160); HevSource.f.put("TARGET_SOC_QUICK", 160);
+        HevSource.g.put("getLastDepartTimeNClimateSet", dep0.clone());
+        SmartCharge.plugWait = 10000;
+        for (int[] had : new int[][] { mine, never }) {
+            String car = had == mine ? "" : " (a car with no hours ever set)";
+            Monitor.place = ""; HevSource.g.put("getLastEconomicChargeTime", had.clone());
+            SmartCharge.step(c, snap(t - 60000, 45, false)); settle();
+            Monitor.place = "Home"; HevSource.sent.clear();
+            SmartCharge.step(c, snap(t, 45, false));
+            SmartCharge.step(c, snap(t + 5000, 45, true)); SmartCharge.step(c, snap(t + 10000, 45, true)); settle();
+            check(HevSource.sent.isEmpty() && sp.contains("smartPlugAt"), "plugged in: nothing goes out in the first seconds" + car);
+            SmartCharge.step(c, snap(t + 15000, 45, true)); settle();
+            check(HevSource.sent.size() == 1 && econ()[8] == 3 && !sp.contains("smartPlugAt"), "10 s later it does, once: " + HevSource.sent + car);
+            SmartCharge.step(c, snap(t + 45000, 45, true)); settle();
+            check(HevSource.sent.size() == 1 && sp.getBoolean("smartSeen", false), "taken: not sent again");
+            SmartCharge.step(c, snap(t + 13 * H, 80, false)); settle();
+            check(econ()[8] == 0 && SmartCharge.pending(sp) == 0, "put back at the unplug");
+
+            // left unanswered once: sent again
+            t += D; HevSource.g.put("getLastEconomicChargeTime", had.clone()); HevSource.sent.clear(); HevSource.ignore = 1;
+            SmartCharge.step(c, snap(t, 45, true)); SmartCharge.step(c, snap(t + 10000, 45, true)); settle();
+            check(HevSource.sent.toString().startsWith("[ignored") && econ()[8] == 0, "ignored: " + HevSource.sent + car);
+            SmartCharge.step(c, snap(t + 20000, 45, true)); settle();
+            check(HevSource.sent.size() == 1, "not at once");
+            SmartCharge.step(c, snap(t + 26000, 45, true)); settle(); SmartCharge.step(c, snap(t + 31000, 45, true)); settle();
+            check(HevSource.sent.size() == 2 && econ()[8] == 3 && sp.getBoolean("smartSeen", false) && SmartCharge.active != null, "sent again 15 s later, and taken" + car);
+            SmartCharge.step(c, snap(t + 13 * H, 80, false)); settle();
+
+            // never answered: three times, then the plan is dropped and said so
+            t += D; HevSource.g.put("getLastEconomicChargeTime", had.clone()); HevSource.sent.clear(); HevSource.ignore = 99;
+            SmartCharge.step(c, snap(t, 45, true));
+            for (int i = 2; i < 60; i++) { SmartCharge.step(c, snap(t + i * 5000, 45, true)); settle(); }
+            check(HevSource.sent.size() == 3 && SmartCharge.pending(sp) == 0 && SmartCharge.active == null && SmartCharge.tonight(c) == null
+                && SmartCharge.status.contains("didn't take"), "never taken: three times, then: " + SmartCharge.status + car);
+            HevSource.ignore = 0; HevSource.sent.clear();
+            SmartCharge.step(c, snap(t + H, 50, false)); settle(); SmartCharge.step(c, snap(t + H + 60000, 50, true)); SmartCharge.step(c, snap(t + H + 71000, 50, true)); settle();
+            check(HevSource.sent.size() == 1 && econ()[8] == 3, "planned again at the next plug-in");
+            SmartCharge.step(c, snap(t + 13 * H, 80, false)); settle();
+            t += D;
+        }
+
+        // "Skip tonight": the schedule goes back, and the car says "unplugged" for a second as it takes it (an EV6, 2026-12-29): the skip stays
+        HevSource.g.put("getLastEconomicChargeTime", mine.clone()); HevSource.sent.clear();
+        SmartCharge.step(c, snap(t, 45, true)); SmartCharge.step(c, snap(t + 10000, 45, true)); settle(); SmartCharge.step(c, snap(t + 20000, 45, true));
+        check(econ()[8] == 3, "skip: planned first");
+        SmartCharge.skip(c); SmartCharge.step(c, snap(t + 200000, 45, true)); settle();
+        check(econ()[8] == 0 && HevSource.sent.size() == 2, "skip: the car's own is back");
+        SmartCharge.step(c, snap(t + 201000, 45, false)); SmartCharge.step(c, snap(t + 202000, 45, true));
+        for (int i = 1; i < 10; i++) { SmartCharge.step(c, snap(t + 202000 + i * 5000, 45, true)); settle(); }
+        check(sp.contains("smartSkip") && HevSource.sent.size() == 2, "skip: a second of \"unplugged\" doesn't undo it: " + HevSource.sent);
+        SmartCharge.step(c, snap(t + 260000, 45, false)); SmartCharge.step(c, snap(t + 265000, 45, false)); settle();
+        check(!sp.contains("smartSkip") && !sp.getBoolean("evPlugged", true), "skip: a real unplug soon after ends it");
+        t += D;
+
+        // set by someone else before ours was seen: not sent over it
+        HevSource.g.put("getLastEconomicChargeTime", mine.clone()); HevSource.sent.clear(); HevSource.ignore = 1;
+        SmartCharge.step(c, snap(t, 45, true)); SmartCharge.step(c, snap(t + 10000, 45, true)); settle();
+        econSet(1, 0, 5, 0, 0, 0, 0, 0, 2); HevSource.sent.clear();
+        for (int i = 3; i < 30; i++) { SmartCharge.step(c, snap(t + i * 5000, 45, true)); settle(); }
+        check(HevSource.sent.isEmpty() && econ()[0] == 1 && econ()[8] == 2, "hours set elsewhere meanwhile: left alone " + HevSource.sent);
+        SmartCharge.step(c, snap(t + 13 * H, 80, false)); settle();
+        HevSource.ignore = 0; SmartCharge.plugWait = 0; HevSource.g.put("getLastEconomicChargeTime", mine.clone());
+        SmartCharge.step(c, snap(t + 14 * H, 80, false)); settle();
+        sp.edit().remove("smartSkip").apply();
+
+        // sent on arriving, before the plug, and unanswered: sent again then too, and nothing more at the plug
+        t += D; Monitor.place = ""; SmartCharge.step(c, snap(t - 60000, 45, false)); settle();
+        SmartCharge.plugWait = 10000; HevSource.sent.clear(); HevSource.ignore = 1; Monitor.place = "Home";
+        for (int i = 0; i < 12; i++) { SmartCharge.step(c, snap(t + i * 5000, 45, false)); settle(); }
+        check(HevSource.sent.size() == 2 && econ()[8] == 3, "arriving: sent again before the plug");
+        for (int i = 12; i < 24; i++) { SmartCharge.step(c, snap(t + i * 5000, 45, true)); settle(); }
+        check(HevSource.sent.size() == 2, "and the plug-in finds it there");
+        SmartCharge.step(c, snap(t + 13 * H, 80, false)); settle();
+        SmartCharge.plugWait = 0; HevSource.ignore = 0;
+    }
+
+    /** a charger away from the owner's places: asked, remembered there and nowhere else, filled in next time (ChargeCost) */
+    static void cost(Context c, SharedPreferences sp) throws Exception {
+        java.io.File dir = new java.io.File(c.getFilesDir(), "cost"); dir.mkdirs();
+        Sessions was = Monitor.sessions; String at = Monitor.place; long t = System.currentTimeMillis();
+        Monitor.sessions = new Sessions(new Monitor.FileStore(dir)); Monitor.place = ""; ChargeCost.reload();
+        ChargePlan home = new ChargePlan(), other = new ChargePlan(); home.name = "Home"; home.lat = 40; home.lon = -74;
+        ChargePlan[] places = { home, other };
+        for (int go = 0; go < 2; go++) {
+            long t0 = t + go * 10 * H; int from = 60;
+            HevSource.f.put("CHG_STS", 0); HevSource.f.put("DISPLAY_SOC", from); for (int i = 3; i > 0; i--) Monitor.sessions.update(Decoder.decode(new HevSource(), t0 - i * 25000));   // a new level is believed at the second reading
+            for (int i = 0; i < 6; i++) {
+                HevSource.f.put("DISPLAY_SOC", from + i * 4); HevSource.f.put("STD_CHA", 0); HevSource.f.put("FAST_CHARGING", 1); HevSource.f.put("CHG_STS", 1);
+                Snapshot s = Decoder.decode(new HevSource(), t0 + i * 60000);
+                Monitor.sessions.update(s);
+                if (go == 0 && i == 0) { home.lat = Double.NaN; other.lat = 41; other.lon = -74; ChargeCost.step(c, s, null, true, 40.1, -74.1, 10, new ChargePlan[] { home, other }); home.lat = 40; other.lat = other.lon = Double.NaN;
+                    check(ChargeCost.ask(c).asking == 0, "cost: Home has no spot: it could be there"); }
+                ChargeCost.step(c, s, null, i > 1, 40.1, -74.1, 10, places);
+                if (go == 0 && i == 1) check(ChargeCost.open(c) == null, "cost: no position, no question");
+                if (i != 2) continue;
+                Sessions.Session x = Monitor.sessions.current();
+                if (go == 0) {
+                    check(ChargeCost.open(c) == x && x.fast() && ChargeCost.remembers(c, x) && !sp.contains("chargers"), "cost: asked, and no position stored yet");
+                    ChargeCost.perKwh(c, x, 0.5f);
+                    check(ChargeCost.open(c) == null && x.rate == 0.5f && sp.getString("chargers", "").startsWith("40.10000,-74.10000,,0.500,"), "cost: answered: priced and remembered");
+                } else check(ChargeCost.open(c) == null && x.rate == 0.5f, "cost: there again: filled in, not asked");
+            }
+            Monitor.sessions.close();
+        }
+        float up = 0.48f; for (int i = 0; i < 30; i++) up = ChargeCost.step(up, 0.01f, 1, 0.01f, 1.99f); for (int i = 0; i < 77; i++) up = ChargeCost.step(up, 0.01f, -1, 0.01f, 1.99f);
+        check(up == 0.01f && ChargeCost.step(0.01f, 0.01f, -1, 0.01f, 1.99f) == 0.01f && ChargeCost.step(10.61f, 0.5f, 1, 0.5f, 999) == 11 && ChargeCost.step(10.61f, 0.5f, -1, 0.5f, 999) == 10.5f && ChargeCost.step(0.345f, 0.01f, 1, 0.01f, 1.99f) == 0.35f,
+            "cost: - and + go by whole steps, without drifting");
+        // a total isn't remembered, and "Don't ask again" holds
+        ChargeCost.forget(c); check(!sp.contains("chargers"), "cost: forgotten");
+        for (int go = 0; go < 2; go++) {
+            long t0 = t + (30 + go * 10) * H;
+            HevSource.f.put("CHG_STS", 0); HevSource.f.put("DISPLAY_SOC", 60); for (int i = 3; i > 0; i--) Monitor.sessions.update(Decoder.decode(new HevSource(), t0 - i * 25000));
+            HevSource.f.put("CHG_STS", 1);
+            for (int i = 0; i < 4; i++) {
+                HevSource.f.put("DISPLAY_SOC", 60 + i * 4);
+                Snapshot s = Decoder.decode(new HevSource(), t0 + i * 60000); Monitor.sessions.update(s); ChargeCost.step(c, s, null, true, 40.1, -74.1, 10, places);
+                if (i != 1) continue;
+                if (go == 0) { ChargeCost.total(c, ChargeCost.open(c), 9.99f); check(!sp.contains("chargers") && ChargeCost.open(c) == null, "cost: a total is for that charge only"); }
+                else { ChargeCost.never(c, ChargeCost.open(c)); }
+            }
+            Monitor.sessions.close();
+        }
+        List<Sessions.Session> h = Monitor.sessions.history();
+        check(Math.abs(h.get(2).cost - 9.99f) < 0.001 && Float.isNaN(h.get(3).rate) && !ChargeCost.on(c), "cost: in the log as answered: " + h.get(2).cost);
+        check(!Backup.keeps("settings", "chargers") && !Backup.keeps("settings", "costState"), "cost: positions of chargers never go into a backup");
+        HevSource.f.remove("FAST_CHARGING"); HevSource.f.put("CHG_STS", 0);
+        sp.edit().remove("costAsk").remove("costState").apply(); ChargeCost.reload();
+        Monitor.sessions = was; Monitor.place = at;
+    }
+
     /** stopping a charge and starting it again (CarWriter, ChargeSwitch) */
     static void stopStart(final Context c, SharedPreferences sp) throws Exception {
         Map<String, Integer> f = HevSource.f;
@@ -268,6 +401,82 @@ public class SmartSim {
 
     /** what another app's routine asks for (StarKey.answer), and what it's told */
     /** the star keys against the car's mode service: kept over a restart, put back, and those an older version set */
+    static void starMod(Context c) {
+        String head = "persist.sys.key.custom", wheel = "persist.sys.key.swrccustom";
+        java.util.Map<String, String> p = android.os.SystemProperties.P;
+        check(StarKey.Mod.of("kilowatch\n", 0) == StarKey.Mod.YES && StarKey.Mod.of("not allowed", 13) == StarKey.Mod.NO && StarKey.Mod.of(null, 1) == StarKey.Mod.UNKNOWN
+            && StarKey.Mod.of("root", 0) == StarKey.Mod.UNKNOWN, "HMG-API: which Kilowatch this is, by hmgapid's answer");
+        StarKey.Mod.is = StarKey.Mod.YES;
+        check(StarKey.asMod(c), "HMG-API: running as the mod");
+        boolean every = StarKey.Mod.IDS.length == StarKey.NAMES.length;
+        for (int i = 1; i < StarKey.NAMES.length; i++) {
+            p.put(head, StarKey.action(i)); p.put(wheel, StarKey.action(i));   // as 0.2.2 left them
+            every &= StarKey.Held.todo(c, StarKey.HEAD_NONE, 2) == StarKey.Held.PAGE;   // not the car's page, which would reset it
+            StarKey.save(c); com.hkmc.mode.IModeManager.Stub.restart();
+            every &= p.get(head).equals("hmgapi.star.kilowatch." + StarKey.Mod.IDS[i]) && p.get(wheel).equals(p.get(head)) && StarKey.shown(false) == i && StarKey.shown(true) == i;
+            every &= StarKey.headUnit() == StarKey.OFF && StarKey.Held.todo(c, StarKey.HEAD_NONE, 2) == StarKey.Held.NOTHING;   // the car's page knows this one
+        }
+        check(every, "HMG-API: a key set by 0.2.2 is handed over with the same choice, and stays over a restart");
+        String mod = "";
+        try { mod = new String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get(System.getProperty("kw.root"), "kilowatch", "mod.json")), "UTF-8"); } catch (java.io.IOException e) { }
+        for (int i = 1; i < StarKey.Mod.IDS.length; i++) every &= mod.replaceAll("\\s+", " ").matches(".*\"id\": \"" + StarKey.Mod.IDS[i] + "\", \"title\": \"[^\"]*\", \"broadcast\": \"" + StarKey.action(i).replace(".", "\\.") + "\".*");
+        check(every, "HMG-API: the names are mod.json's own");
+        p.put(head, "com.hkmc.intent.action.MAP_SHORTCUT"); StarKey.save(c);
+        check(p.get(head).equals("com.hkmc.intent.action.MAP_SHORTCUT"), "HMG-API: the owner's other choice is left alone");
+        com.hkmc.mode.IModeManager.Stub.asInterface(null).setCustomKey(StarKey.HEAD_NONE); com.hkmc.mode.IModeManager.Stub.asInterface(null).setKey(5, StarKey.WHEEL_NONE);
+        StarKey.Mod.is = StarKey.Mod.NO;
+        check(!StarKey.asMod(c), "the NEMESIS package, also with HMG-API on the head unit: sets its own keys");
+    }
+
+    /** "Let Kilowatch change charge settings" off with a stop's and a full charge's limits in the car: the owner's go back first */
+    static void changesOff(final Context c, SharedPreferences sp, long t) throws Exception {
+        Map<String, Integer> f = HevSource.f;
+        Monitor.place = "";
+        String[] names = { "a full charge", "a stop", "a stop during a full charge", "a full charge during a stop", "a limit changed since a stop" };
+        for (int k = 0; k < names.length; k++, t += H) {
+            f.put("TARGET_SOC_SLOW", 160); f.put("TARGET_SOC_QUICK", 180);
+            sp.edit().putBoolean("allowChanges", true).remove("smartOffAfter").apply();
+            FullChargeControl.state = new FullCharge();
+            if (k == 1 || k == 3 || k == 4) {
+                sp.edit().putInt("stoppedAc", 80).putInt("stoppedDc", 90).putInt("stoppedToAc", 60).putInt("stoppedToDc", 90).apply();
+                f.put("TARGET_SOC_SLOW", k == 4 ? 140 : 120);
+            }
+            if (k == 0 || k == 2 || k == 3) {
+                Monitor.latest = snap(t, 65, true); FullChargeControl.once(c); settle();
+                if (k == 3) { FullChargeControl.step(c, snap(t, 65, true)); settle(); }
+                check(f.get("TARGET_SOC_SLOW") == 200 && f.get("TARGET_SOC_QUICK") == 200, "changes off, " + names[k] + ": the car at 100 %");
+            }
+            if (k == 2) { sp.edit().putInt("stoppedAc", 100).putInt("stoppedDc", 100).putInt("stoppedToAc", 60).putInt("stoppedToDc", 100).apply(); f.put("TARGET_SOC_SLOW", 120); }
+            check(SmartCharge.putBackThenOff(c) && CarWriter.allowed(c), "changes off, " + names[k] + ": waits for the limits");
+            FullChargeControl.step(c, snap(t + 1000, 65, true)); settle();
+            for (int i = 1; i < 4; i++) { SmartCharge.step(c, snap(t + i * 61000, 65, true)); settle(); }
+            check(f.get("TARGET_SOC_SLOW") == (k == 4 ? 140 : 160) && f.get("TARGET_SOC_QUICK") == 180 && !CarWriter.allowed(c) && !CarWriter.stopLeft(c) && !FullChargeControl.left(c),
+                "changes off, " + names[k] + ": the owner's back, then off: AC " + f.get("TARGET_SOC_SLOW") / 2 + ", DC " + f.get("TARGET_SOC_QUICK") / 2);
+        }
+        sp.edit().putBoolean("allowChanges", true).apply();
+        // the screen asks about the full charge all the time: it mustn't wait for the car's answer
+        FullChargeControl.state = new FullCharge(); f.put("TARGET_SOC_SLOW", 160); f.put("TARGET_SOC_QUICK", 180); Monitor.latest = snap(t, 65, true); FullChargeControl.once(c); settle();
+        long was = CarWriter.readBack; CarWriter.readBack = 1500;
+        Thread back = new Thread(new Runnable() { public void run() { FullChargeControl.putBack(c); } }); back.start(); Thread.sleep(300);
+        long t0 = System.nanoTime(); FullChargeControl.get(c); FullChargeControl.step(c, snap(t, 65, true)); long ms = (System.nanoTime() - t0) / 1000000;
+        boolean still = back.isAlive(); back.join(); CarWriter.readBack = was;
+        check(still && ms < 500, "changes off: the screen isn't held up while the limits go back (" + ms + " ms)");
+        check(f.get("TARGET_SOC_SLOW") == 160 && !FullChargeControl.left(c), "and they're back");
+
+        // the car doesn't answer with its limits: nothing is forgotten, the switch waits
+        FullChargeControl.state = new FullCharge();
+        f.put("TARGET_SOC_SLOW", 160); Monitor.latest = snap(t, 65, true); FullChargeControl.once(c); settle();
+        SmartCharge.putBackThenOff(c);
+        Integer ac = f.remove("TARGET_SOC_SLOW");
+        SmartCharge.step(c, snap(t + 61000, 65, true)); settle();
+        check(CarWriter.allowed(c) && FullChargeControl.left(c), "changes off: the car doesn't say its limits, so nothing is forgotten");
+        f.put("TARGET_SOC_SLOW", ac);
+        SmartCharge.step(c, snap(t + 130000, 65, true)); settle(); SmartCharge.step(c, snap(t + 131000, 65, true));
+        check(f.get("TARGET_SOC_SLOW") == 160 && !CarWriter.allowed(c), "and a minute later it's done");
+        sp.edit().putBoolean("allowChanges", true).apply();
+        FullChargeControl.state = new FullCharge(); f.put("TARGET_SOC_QUICK", 160); Monitor.place = "Home";
+    }
+
     static void starKeys(Context c) {
         java.util.Map<String, String> p = android.os.SystemProperties.P;
         String wheel = "persist.sys.key.swrccustom";
@@ -282,7 +491,7 @@ public class SmartSim {
         for (int i = 1; i < StarKey.NAMES.length; i++) {
             StarKey.setWheel(c, i); StarKey.setHeadUnit(c, i); com.hkmc.mode.IModeManager.Stub.restart();
             StarKey.setHold(c, true, i);
-            every &= StarKey.wheel() == i && StarKey.headUnit() == i && StarKey.Held.todo(c, StarKey.WHEEL_NONE, 2, false) == i;
+            every &= StarKey.wheel() == i && StarKey.headUnit() == i && StarKey.Held.todo(c, StarKey.WHEEL_NONE, 2) == i;
         }
         check(every && StarKey.of("com.nemesis.kilowatch.action.OPEN_ENERGY") == StarKey.ENERGY, "star keys: every choice, on both keys and held");
         StarKey.setHold(c, true, StarKey.OFF); StarKey.setWheel(c, StarKey.OFF); StarKey.setHeadUnit(c, StarKey.PORT);   // as before
@@ -292,13 +501,13 @@ public class SmartSim {
         p.put(wheel, StarKey.ACTION);   // as an update or 0.2.1 set it: the property only
         StarKey.keep(c); com.hkmc.mode.IModeManager.Stub.restart();
         check(StarKey.wheel() == StarKey.PRECONDITION, "star keys: one set by an older version is saved at the next start of the app");
-        check(StarKey.Held.todo(c, StarKey.WHEEL_NONE, 2, false) == StarKey.Held.PAGE && StarKey.Held.todo(c, StarKey.HEAD_NONE, 2, false) == StarKey.Held.PAGE, "star keys: held, ours opens Kilowatch's page");
+        check(StarKey.Held.todo(c, StarKey.WHEEL_NONE, 2) == StarKey.Held.PAGE && StarKey.Held.todo(c, StarKey.HEAD_NONE, 2) == StarKey.Held.PAGE, "star keys: held, ours opens Kilowatch's page");
         StarKey.setWheel(c, StarKey.OFF);
-        check(StarKey.Held.todo(c, StarKey.WHEEL_NONE, 2, false) == StarKey.Held.NOTHING && StarKey.Held.todo(c, StarKey.HEAD_NONE, 2, true) == StarKey.Held.NOTHING, "star keys: held, one that isn't ours is the car's");
+        check(StarKey.Held.todo(c, StarKey.WHEEL_NONE, 2) == StarKey.Held.NOTHING, "star keys: held, one that isn't ours is the car's");
         StarKey.setHold(c, true, StarKey.PORT);   // a press stays the car's
-        check(StarKey.Held.todo(c, StarKey.WHEEL_NONE, 2, false) == StarKey.PORT && StarKey.Held.todo(c, StarKey.WHEEL_NONE, 2, true) == StarKey.PORT, "star keys: a hold does its own");
-        check(StarKey.Held.todo(c, StarKey.WHEEL_NONE, 1, false) == StarKey.Held.NOTHING && StarKey.Held.todo(c, StarKey.ACTION, 2, false) == StarKey.Held.NOTHING
-            && StarKey.Held.todo(c, StarKey.HEAD_NONE, 2, false) == StarKey.Held.PAGE, "star keys: a short press doesn't, nor the other key");
+        check(StarKey.Held.todo(c, StarKey.WHEEL_NONE, 2) == StarKey.PORT && StarKey.Held.todo(c, StarKey.WHEEL_NONE, 2) == StarKey.PORT, "star keys: a hold does its own");
+        check(StarKey.Held.todo(c, StarKey.WHEEL_NONE, 1) == StarKey.Held.NOTHING && StarKey.Held.todo(c, StarKey.ACTION, 2) == StarKey.Held.NOTHING
+            && StarKey.Held.todo(c, StarKey.HEAD_NONE, 2) == StarKey.Held.PAGE, "star keys: a short press doesn't, nor the other key");
         StarKey.setHold(c, true, StarKey.OFF);
         StarKey.setHeadUnit(c, StarKey.OFF);
         com.hkmc.mode.IModeManager.Stub.asInterface(null).setKey(5, "com.hkmc.intent.action.MAP_SHORTCUT");
@@ -413,6 +622,7 @@ public class SmartSim {
     public static void main(String[] a) throws Exception {
         TimeZone.setDefault(TimeZone.getTimeZone("UTC"));
         CarWriter.readBack = TOOK;
+        SmartCharge.plugWait = 0;
         Context c = new Context();
         SharedPreferences sp = c.getSharedPreferences("settings", 0);
         // the car: limits 80/80, off-peak off (mode 0) with 23:00-7:00 set, departure 1 on (7:30 weekdays, climate), 2 off
@@ -553,7 +763,7 @@ public class SmartSim {
         HevSource.g.put("getLastDepartTimeNClimateSet", dep0.clone());
         SmartCharge.step(c, snap(t, 45, true));          // plans (a thread, about 4 s)
         Thread.sleep(TOOK / 4);
-        SmartCharge.step(c, snap(t + 60000, 45, false)); // unplugged meanwhile
+        SmartCharge.step(c, snap(t + 60000, 45, false)); SmartCharge.step(c, snap(t + 65000, 45, false)); // unplugged meanwhile, by two readings
         settle();
         check(SmartCharge.pending(sp) != 0 && sp.getBoolean("smartBack", false), "unplugged mid-send: remembered");
         SmartCharge.step(c, snap(t + 2 * 60000 + 5000, 45, false));   // a later sample, still at Home
@@ -674,13 +884,18 @@ public class SmartSim {
         check(Format.span(began, began + 304 * 60000L).equals("Dec 26 \u00b7 10:59 PM \u2013 4:03 AM") && Format.span(began, began + 60 * 3600000L).equals("Dec 26 \u2013 Dec 29"),
             "dates: " + Format.span(began, began + 304 * 60000L) + ", " + Format.span(began, began + 60 * 3600000L));
         // the arrival line on the Charging page: short only when the car took everything
-        check(Monitor.took(Arrays.asList("Charge limits set: AC 80%, DC 80%", "Charging current set: 100%", "Off-peak hours set", "Battery conditioning on", "Departures set")),
+        check(Monitor.took(Arrays.asList("Charge limits set: AC 80%, DC 80%", "Charging current set: 100%", "Off-peak hours set", "Battery Conditioning setting on", "Departures set")),
             "arrival: the car took it all");
         check(!Monitor.took(Arrays.asList("Charge limits set: AC 80%, DC 80%", "Sent departures; the car shows Off / Off")) && !Monitor.took(new ArrayList<String>())
             && !Monitor.took(Arrays.asList("The EV service isn't answering: nothing sent.")), "arrival: anything else is spelled out");
         elsewhere(c, sp, t + 3 * D, econ0, dep0);
+        plugIn(c, sp, t + 40 * D, dep0);
+        cost(c, sp);
         asked(c, sp);
+        StarKey.Mod.is = StarKey.Mod.NO;
+        starMod(c);
         starKeys(c);
+        changesOff(c, sp, t + 40 * D);
         stopStart(c, sp);
         carPower(c, sp);
         offered(c, sp);

@@ -71,8 +71,23 @@ final class CcncLook {
     /** ccNC Home is installed (its theme could be read the last time) */
     static boolean installed(Context c) { return prefs(c).contains("ccncTheme"); }
 
+    private static boolean here;
+    private static long hereAt;
+
+    /** the ccNC mod is on this head unit, whether its theme can be read or not; looked up every 30 s at most (Settings asks with every frame) */
+    static boolean present(Context c) {
+        if (now != null) return true;
+        long at = android.os.SystemClock.uptimeMillis();
+        if (hereAt == 0 || at - hereAt > 30000) {
+            try { here = c.getPackageManager().getPackageInfo(HOME, 0) != null; } catch (Exception e) { here = false; }
+            hereAt = at;
+        }
+        return here;
+    }
+
+    /** the owner's choice, on storage before the window is made again for it */
     static void want(Context c, boolean on) {
-        prefs(c).edit().putBoolean("ccncLook", on).apply();
+        prefs(c).edit().putBoolean("ccncLook", on).commit();
         show(c);
     }
 

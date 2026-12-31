@@ -22,18 +22,22 @@ Settings (environment)
   KW_PORT          port (default 8080)
   KW_MODE          "self" (default): one owner account, made on the first visit, no billing.
                    "hosted": open sign-up, cars work while the account is paid (Lemon Squeezy).
-  KW_SECURE        1 to mark cookies Secure (behind HTTPS; default 1 when hosted)
+  KW_SECURE        1 to always mark cookies Secure (default 1 when hosted; else it's done by itself when a proxy says HTTPS)
+  KW_SETUP_ANYWHERE  1 to let the owner account be made from the internet (default: the home network, Tailscale or this computer only)
   LS_CHECKOUT_URL  Lemon Squeezy checkout link for the yearly product (hosted)
   LS_WEBHOOK_SECRET  signing secret of the Lemon Squeezy webhook (hosted)
   KW_PRICE         price shown on the page (default "$15 a year")
 
   python3 kilowatch_cloud.py            run the server
 """
+import base64
 import hashlib
 import hmac
 import html
 import io
+import ipaddress
 import json
+import math
 import os
 import secrets
 import sqlite3
@@ -46,11 +50,12 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, urlparse
 
-VERSION = "0.2.0"
+VERSION = "0.2.3"
 DB = os.environ.get("KW_DB", "kilowatch.db")
 MODE = os.environ.get("KW_MODE", "self")
 HOSTED = MODE == "hosted"
 SECURE = os.environ.get("KW_SECURE", "1" if HOSTED else "0") == "1"
+SETUP_ANYWHERE = os.environ.get("KW_SETUP_ANYWHERE", "0") == "1"
 CHECKOUT = os.environ.get("LS_CHECKOUT_URL", "")
 WEBHOOK_SECRET = os.environ.get("LS_WEBHOOK_SECRET", "")
 PRICE = os.environ.get("KW_PRICE", "$15 a year")
@@ -59,6 +64,9 @@ LINK_TTL = 15 * 60
 SESSION_TTL = 30 * 86400
 MAX_BODY = 64 * 1024
 MAX_BACKUP = 8 * 1024 * 1024
+MAX_UNPACKED = 64 * 1024 * 1024  # one file in a backup; four times that for all of them
+MAX_CONNECTIONS = 100
+TRIES, TRIES_PEER = 10, 200      # wrong passwords or codes in ten minutes: from one address, and through one proxy
 KEEP_BACKUPS = 14                # a car's newest ones, and the last of each of the 12 months before
 STATUS_KEYS = {"state", "time", "battery", "limit_ac", "limit_dc", "plugged", "charging", "power_kw", "power_estimated",
                "minutes_left", "range", "range_unit", "session_kwh", "last_session_end", "last_session_kwh",
@@ -165,18 +173,61 @@ def sha(s):
     return hashlib.sha256(s.encode()).hexdigest()
 
 
+SCRYPT_P = 5                             # OWASP's figure for n=2^14, r=8; 1 until 0.2.3 (three parts, no p)
+_hashing = threading.Semaphore(2)        # 16 MB and a core each: no more at once, whoever asks
+
+
+def scrypt(pw, salt, p):
+    with _hashing:
+        return hashlib.scrypt(pw.encode("utf-8", "replace"), salt=salt, n=2 ** 14, r=8, p=p).hex()
+
+
 def hash_pw(pw):
     salt = secrets.token_bytes(16)
-    h = hashlib.scrypt(pw.encode(), salt=salt, n=2 ** 14, r=8, p=1)
-    return "scrypt$" + salt.hex() + "$" + h.hex()
+    return "scrypt$%d$%s$%s" % (SCRYPT_P, salt.hex(), scrypt(pw, salt, SCRYPT_P))
 
 
 def check_pw(pw, stored):
     try:
-        _, salt, h = stored.split("$")
-        got = hashlib.scrypt(pw.encode(), salt=bytes.fromhex(salt), n=2 ** 14, r=8, p=1)
-        return hmac.compare_digest(got.hex(), h)
+        parts = stored.split("$")
+        p = int(parts[1]) if len(parts) == 4 else 1
+        return hmac.compare_digest(scrypt(pw, bytes.fromhex(parts[-2]), p), parts[-1])
     except Exception:
+        return False
+
+
+NOBODY = "scrypt$%d$%s$%s" % (SCRYPT_P, "00" * 16, "00" * 64)   # checked for a name that isn't there, so it takes as long
+
+
+def address(s):
+    try:
+        return ipaddress.ip_address(s.strip())
+    except ValueError:
+        return None
+
+
+def at_home(a):
+    """this computer, a home network or Tailscale (100.64.0.0/10)"""
+    return a is not None and (a.is_private or a.is_loopback or a.is_link_local
+                              or a.version == 4 and a in ipaddress.ip_network("100.64.0.0/10"))
+
+
+def plain(body, keys, most=300):
+    """what a car sent, as far as it's known and simple: no lists or objects, text cut, no numbers that aren't"""
+    out = {}
+    for k, v in body.items():
+        if k in keys and (v is None or isinstance(v, (bool, str)) or isinstance(v, (int, float)) and math.isfinite(v) and abs(v) < 1e15):
+            out[k] = v[:most] if isinstance(v, str) else v
+    return out
+
+
+def whole_backup(data):
+    """a whole zip that doesn't unpack to something huge"""
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            sizes = [i.file_size for i in z.infolist()]
+        return max(sizes, default=0) <= MAX_UNPACKED and sum(sizes) <= 4 * MAX_UNPACKED
+    except (zipfile.BadZipFile, ValueError, OSError, EOFError, NotImplementedError):
         return False
 
 
@@ -265,6 +316,15 @@ STATE = {"ac": "Charging", "dc": "Fast charging", "waiting": "Plugged in, waitin
          "unknown": "Waiting for the car"}
 
 
+# the page's only script: times as the phone shows them, a question before anything is deleted, and itself again every minute
+SCRIPT = ("document.querySelectorAll('[data-t]').forEach(function(x){var t=+x.dataset.t;if(t)x.textContent=new Date(t).toLocaleString([],"
+          "x.dataset.d?{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}:{hour:'numeric',minute:'2-digit'})});"
+          "document.querySelectorAll('[data-ask]').forEach(function(x){x.addEventListener('submit',function(v){if(!confirm(x.dataset.ask))v.preventDefault()})});"
+          "setTimeout(function(){if(!document.querySelector('details[open]'))location.replace('/')},60000)")
+CSP = ("default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-%s'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+       % base64.b64encode(hashlib.sha256(SCRIPT.encode()).digest()).decode())
+
+
 def page(title, body):
     return ("<!doctype html><html><head><meta charset=utf-8><title>%s</title>%s</head><body><div class=w>"
             "<div class=b>&#9889; KILOWATCH</div>%s</div></body></html>") % (html.escape(title), STYLE, body)
@@ -288,12 +348,19 @@ def ago(t):
 
 
 def fmt(v, d=0, unit=""):
+    v = number(v)
     return "—" if v is None else ("%." + str(d) + "f%s") % (float(v), unit)
+
+
+def duration(minutes):
+    """as on the car's screen (Format.duration): 45 min, 9 hr 10 min"""
+    m = int(minutes)
+    return "%d min" % m if m < 60 else "%d hr %02d min" % (m // 60, m % 60)
 
 
 def level(v):
     """a battery level as the car shows it: the half percent dropped, not rounded up"""
-    return None if v is None else int(float(v) + 0.01)
+    return None if number(v) is None else int(v + 0.01)
 
 
 def car_card(car, csrf):
@@ -301,10 +368,10 @@ def car_card(car, csrf):
     rows = []
     if s.get("charging"):
         rows += [("Power", fmt(s.get("power_kw"), 1, " kW (estimated)" if s.get("power_estimated") else " kW")),
-                 ("Time to limit", "—" if s.get("minutes_left") is None else "%d min" % s["minutes_left"])]
+                 ("Time to limit", "—" if number(s.get("minutes_left")) is None else duration(s["minutes_left"]))]
     if s.get("session_kwh") is not None:
         rows.append(("Added this session", fmt(s["session_kwh"], 1, " kWh")))
-    rows += [("Range", fmt(s.get("range"), 0, " " + s.get("range_unit", ""))),
+    rows += [("Range", fmt(s.get("range"), 0, " km" if s.get("range_unit") == "km" else " mi")),
              ("AC limit", fmt(s.get("limit_ac"), 0, "%")), ("DC limit", fmt(s.get("limit_dc"), 0, "%"))]
     if isinstance(s.get("battery_temp_c"), (int, float)):
         t = s["battery_temp_c"]
@@ -364,6 +431,10 @@ def car_card(car, csrf):
             d = json.loads(r["data"])
             out.append("<div class=r><span><span data-t='%d' data-d=1></span> %s</span><span>%s → %s%% · %s kWh</span></div>" % (
                 number(d.get("start")) or 0, e(d.get("place", "")), fmt(level(d.get("soc0"))), fmt(level(d.get("soc1"))), fmt(d.get("kwh"), 1)))
+    out.append("<details><summary class=m>Unlink this car</summary><p class=m>For a car you don't have any more, or don't know. "
+               "It can't send or read anything here after this, and its sessions, drives and backups on this server are deleted.</p>"
+               "<form method=post action='/car/%d/delete' data-ask='Unlink this car and delete what it sent?'>"
+               "<input type=hidden name=csrf value='%s'><button class=sec>Unlink</button></form></details>" % (car["id"], csrf))
     out.append("</div>")
     out.append(drives_card(car, s))
     return "".join(out)
@@ -425,19 +496,27 @@ def backups_card(acct, csrf):
             r["created"] * 1000, r["id"], max(1, r["n"] // 1024)))
     if len(rows) > 5:
         out.append("<p class=m>And %d older.</p>" % (len(rows) - 5))
-    out.append("<form method=post action=/backups/delete onsubmit=\"return confirm('Delete every backup on this server?')\">"
+    out.append("<form method=post action=/backups/delete data-ask='Delete every backup on this server?'>"
                "<input type=hidden name=csrf value='%s'><button class=sec>Delete all backups</button></form></div>" % csrf)
     return "".join(out)
 
 
 # ------------------------------------------------------------------------- HTTP
 
+def bad_name(s):
+    return not s or len(s) > 200 or not s.isprintable() or HOSTED and "@" not in s
+
+
 class Handler(BaseHTTPRequestHandler):
-    server_version = "KilowatchCloud/" + VERSION
+    server_version = "Kilowatch"
+    sys_version = ""
+    timeout = 30                 # seconds without a byte
     tries = {}
+    _tries = threading.Lock()
 
     def log_message(self, fmt_, *args):
-        sys.stderr.write("%s %s\n" % (self.address_string(), fmt_ % args))
+        line = "".join(c if c.isprintable() else "\\x%02x" % ord(c) for c in fmt_ % args)   # no made-up log lines
+        sys.stderr.write("%s %s\n" % (self.ip(), line))
 
     # --- plumbing
     def send(self, code, body, ctype="text/html; charset=utf-8", headers=()):
@@ -449,6 +528,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Security-Policy", CSP)
         for k, v in headers:
             self.send_header(k, v)
         self.end_headers()
@@ -476,7 +556,22 @@ class Handler(BaseHTTPRequestHandler):
         return {k: v[0] for k, v in parse_qs(self.body().decode("utf-8", "replace")).items()}
 
     def ip(self):
-        return (self.headers.get("Fly-Client-IP") or self.client_address[0]).strip()
+        """who is asking. Behind a proxy at home (it comes from a home address), the last address the proxy wrote down;
+        never a header from someone who reached the server directly from the internet"""
+        peer = self.client_address[0]
+        headers = getattr(self, "headers", None)       # none yet when the first line made no sense
+        if headers is None:
+            return peer
+        if HOSTED:
+            said = headers.get("Fly-Client-IP", "")
+        else:
+            said = ",".join(headers.get_all("X-Forwarded-For") or []).split(",")[-1] if at_home(address(peer)) else ""
+        a = address(said)
+        return str(a) if a else peer
+
+    def https(self):
+        """a proxy in front says the browser used HTTPS (a made-up header only changes the sender's own cookie)"""
+        return SECURE or self.headers.get("X-Forwarded-Proto", "").split(",")[0].strip().lower() == "https"
 
     def cookie_token(self):
         for part in (self.headers.get("Cookie") or "").split(";"):
@@ -505,17 +600,32 @@ class Handler(BaseHTTPRequestHandler):
 
     def login_cookie(self, acct):
         t = secrets.token_urlsafe(32)
+        q("DELETE FROM logins WHERE created<?", now() - SESSION_TTL)
         q("INSERT INTO logins (token, account, created) VALUES (?,?,?)", sha(t), acct, now())
-        return "kwc=%s; Path=/; HttpOnly; SameSite=Lax; Max-Age=%d%s" % (t, SESSION_TTL, "; Secure" if SECURE else "")
+        return "kwc=%s; Path=/; HttpOnly; SameSite=Lax; Max-Age=%d%s" % (t, SESSION_TTL, "; Secure" if self.https() else "")
 
-    def limited(self, key, n=10, window=600):
-        t = now()
-        lst = [x for x in self.tries.get(key, []) if t - x < window]
-        self.tries[key] = lst
-        if len(lst) >= n:
-            return True
-        lst.append(t)
-        return False
+    def limited(self, what, window=600):
+        """too many tries from this address, or through this proxy? Counts this one; went_well takes it back"""
+        t, who = now(), address(self.ip())
+        if who is not None and who.version == 6:       # one home has a whole /64
+            who = ipaddress.ip_network((int(who) >> 64 << 64, 64))
+        self.key = (what, str(who))
+        with self._tries:
+            if len(self.tries) > 5000:
+                for k in [k for k, v in self.tries.items() if not v or t - v[-1] >= window]:
+                    del self.tries[k]
+            both = ((self.key, TRIES), ((what, "peer", self.client_address[0]), TRIES_PEER))
+            for key, _ in both:
+                self.tries[key] = [x for x in self.tries.get(key, []) if t - x < window]
+            if any(len(self.tries[key]) >= n for key, n in both):
+                return True
+            for key, _ in both:
+                self.tries[key].append(t)
+            return False
+
+    def went_well(self):
+        with self._tries:
+            self.tries.pop(self.key, None)
 
     def car(self):
         auth = self.headers.get("Authorization", "")
@@ -564,7 +674,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.take_backup()
             if path.startswith("/api/"):
                 return self.api(path)
-            if path == "/webhooks/lemonsqueezy":
+            if HOSTED and path == "/webhooks/lemonsqueezy":
                 return self.webhook()
             if not self.same_origin():
                 return self.send(403, "refused", "text/plain")
@@ -581,7 +691,9 @@ class Handler(BaseHTTPRequestHandler):
                 code = "%06d" % secrets.randbelow(1000000)
                 q("DELETE FROM links WHERE account=? OR expires<?", a["id"], now())
                 q("INSERT INTO links (code, account, expires) VALUES (?,?,?)", code, a["id"], now() + LINK_TTL)
-                return self.redirect("/?code=" + code)
+                return self.redirect("/")
+            if path == "/account":
+                return self.change_account(a, f)
             if path == "/backups/delete":
                 q("DELETE FROM backups WHERE account=?", a["id"])
                 return self.redirect("/")
@@ -606,7 +718,6 @@ class Handler(BaseHTTPRequestHandler):
         if not a:
             return self.redirect("/signup" if not HOSTED and not q1("SELECT id FROM accounts") else "/login")
         csrf = self.csrf()
-        qs = parse_qs(urlparse(self.path).query)
         out = []
         if HOSTED and not active(a):
             link = checkout_link(a)
@@ -617,55 +728,103 @@ class Handler(BaseHTTPRequestHandler):
         for car in q("SELECT * FROM cars WHERE account=? ORDER BY id", a["id"]):
             out.append(car_card(car, csrf))
         out.append(backups_card(a, csrf))
-        code = qs.get("code", [""])[0]
-        if code.isdigit() and q1("SELECT code FROM links WHERE code=? AND account=? AND expires>?", code, a["id"], now()):
+        link = q1("SELECT code, expires FROM links WHERE account=? AND expires>?", a["id"], now())   # never in the address: that ends up in logs
+        if link:
             out.append("<div class=c><div class=l>Link a car</div><p>On the car: Kilowatch &rsaquo; Settings &rsaquo; "
                        "Remote access &rsaquo; Your server &rsaquo; Link. Type this server's address, then:</p><div class=code>%s</div>"
-                       "<p class=m>Valid for 15 minutes.</p></div>" % e(code))
+                       "<p class=m>Works once, for %d more minutes.</p></div>" % (e(link["code"]), max(1, (link["expires"] - now()) // 60)))
         elif active(a):
             out.append("<form method=post action=/link><input type=hidden name=csrf value='%s'>"
                        "<button class=sec>Link a car</button></form>" % csrf)
         if HOSTED and active(a):
             out.append("<p class=m>Paid until %s.</p>" % datetime.fromtimestamp(a["paid_until"], timezone.utc).strftime("%b %d, %Y"))
+        out.append("<div class=c><details><summary class=l>Account</summary><form method=post action=/account><input type=hidden name=csrf value='%s'>"
+                   "<input name=username value='%s' placeholder='%s' maxlength=200 required autocomplete=username autocapitalize=none spellcheck=false>"
+                   "<input name=password type=password placeholder='Password now' required autocomplete=current-password>"
+                   "<input name=new type=password placeholder='New password (empty: keep it)' autocomplete=new-password>"
+                   "<button class=sec>Save</button></form><p class=m>A new password signs out every other phone and computer. The car stays linked.</p></details></div>"
+                   % (csrf, e(a["email"]), "Email" if HOSTED else "User name"))
         out.append("<form method=post action=/logout><input type=hidden name=csrf value='%s'>"
                    "<button class=sec>Sign out (%s)</button></form>" % (csrf, e(a["email"])))
-        out.append("<script>document.querySelectorAll('[data-t]').forEach(function(x){var t=+x.dataset.t;if(t)x.textContent=new Date(t).toLocaleString([],x.dataset.d?{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}:{hour:'numeric',minute:'2-digit'})});setTimeout(function(){location.replace('/')},60000)</script>")
+        out.append("<script>" + SCRIPT + "</script>")
         self.send(200, page("Kilowatch", "".join(out)))
+
+    def change_account(self, a, f):
+        """another user name or password: with the password now, and a try counted as when signing in"""
+        def no(why):
+            self.send(200, page("Not changed", "<div class=c><p style='color:#E8A33A'>%s</p><a class='btn sec' href=/>Back</a></div>" % e(why)))
+        name, new = f.get("username", "").strip().lower(), f.get("new", "")
+        if self.limited("auth"):
+            return no("Too many tries. Wait a few minutes.")
+        if not check_pw(f.get("password", ""), a["pw"]):
+            return no("That isn't the password now.")
+        self.went_well()
+        if bad_name(name) or new and len(new) < 10:
+            return no("Use %s and a password of 10 characters or more." % ("an email address" if HOSTED else "a user name"))
+        if q1("SELECT id FROM accounts WHERE email=? AND id<>?", name, a["id"]):
+            return no("That name is taken.")
+        q("UPDATE accounts SET email=? WHERE id=?", name, a["id"])
+        if new:
+            q("UPDATE accounts SET pw=? WHERE id=?", hash_pw(new), a["id"])
+            q("DELETE FROM logins WHERE account=? AND token<>?", a["id"], sha(self.cookie_token()))
+        self.redirect("/")
+
+    def setup_refused(self):
+        """the owner account is made from home, so that nobody on the internet gets there first"""
+        return not HOSTED and not SETUP_ANYWHERE and not at_home(address(self.ip()))
 
     def auth_page(self, kind, msg=""):
         if kind == "signup" and not HOSTED and q1("SELECT id FROM accounts"):
             return self.redirect("/login")
         first = kind == "signup" and not HOSTED
+        if first and self.setup_refused():
+            return self.send(403, page("Not set up yet", "<div class=c>This server has no account yet. Create it from your home network, "
+                                       "at the server's own address.</div>"))
         title = "Create the owner account" if first else ("Create an account" if kind == "signup" else "Sign in")
         other = ("<p class=m>New here? <a href=/signup>Create an account</a></p>" if kind == "login" and HOSTED else
                  "<p class=m>Have an account? <a href=/login>Sign in</a></p>" if kind == "signup" and HOSTED else "")
         self.send(200, page(title, "<div class=c><div class=l>%s</div>%s<form method=post action=/%s>"
-                            "<input name=email type=email placeholder=Email required autocomplete=username>"
+                            "%s"
                             "<input name=password type=password placeholder='Password (10+ characters)' required "
                             "autocomplete=%s><button>%s</button></form></div>%s" % (
                                 e(title), "<p style='color:#E8A33A'>%s</p>" % e(msg) if msg else "", kind,
+                                # self-hosted, it's any name the owner likes; it's kept in the "email" column
+                                "<input name=email type=email placeholder=Email required autocomplete=username>"
+                                if HOSTED else
+                                "<input name=username placeholder='User name' required maxlength=200 "
+                                "autocomplete=username autocapitalize=none autocorrect=off spellcheck=false>",
                                 "new-password" if kind == "signup" else "current-password",
                                 "Create" if kind == "signup" else "Sign in", other)))
 
     def auth(self, kind):
         f = self.form()
-        email = f.get("email", "").strip().lower()
+        email = (f.get("email" if HOSTED else "username") or f.get("email", "")).strip().lower()
         pw = f.get("password", "")
-        if self.limited("auth:" + self.ip()):
+        if self.limited("auth"):
             return self.auth_page(kind, "Too many tries. Wait a few minutes.")
         if kind == "signup":
             if not HOSTED and q1("SELECT id FROM accounts"):
                 return self.redirect("/login")
-            if "@" not in email or len(email) > 200 or len(pw) < 10:
-                return self.auth_page(kind, "Use an email address and a password of 10 characters or more.")
+            if self.setup_refused():
+                return self.auth_page(kind)
+            if bad_name(email) or len(pw) < 10:
+                return self.auth_page(kind, "Use %s and a password of 10 characters or more."
+                                      % ("an email address" if HOSTED else "a user name"))
             if q1("SELECT id FROM accounts WHERE email=?", email):
                 return self.auth_page(kind, "That email already has an account.")
-            q("INSERT INTO accounts (email, pw, created) VALUES (?,?,?)", email, hash_pw(pw), now())
+            # one owner, also when two ask at the same moment
+            q("INSERT INTO accounts (email, pw, created) SELECT ?,?,? WHERE ? OR NOT EXISTS (SELECT 1 FROM accounts)", email, hash_pw(pw), now(), HOSTED)
             acct = q1("SELECT * FROM accounts WHERE email=?", email)
+            if not acct or not check_pw(pw, acct["pw"]):
+                return self.redirect("/login")
+            self.went_well()
             return self.redirect("/", self.login_cookie(acct["id"]))
         acct = q1("SELECT * FROM accounts WHERE email=?", email)
-        if not acct or not check_pw(pw, acct["pw"]):
-            return self.auth_page(kind, "Wrong email or password.")
+        if not check_pw(pw, acct["pw"] if acct else NOBODY) or not acct:
+            return self.auth_page(kind, "Wrong %s or password." % ("email" if HOSTED else "user name"))
+        self.went_well()
+        if len(acct["pw"].split("$")) == 3:            # from before 0.2.3: stored the stronger way from now on
+            q("UPDATE accounts SET pw=? WHERE id=?", hash_pw(pw), acct["id"])
         self.redirect("/", self.login_cookie(acct["id"]))
 
     # --- car API
@@ -677,12 +836,13 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(body, dict):
             return self.json(400, {"error": "json"})
         if path == "/api/link":
-            if self.limited("link:" + self.ip(), 10, 600):
+            if self.limited("link"):
                 return self.json(429, {"error": "too many tries"})
             code = str(body.get("code", "")).strip()
             row = q1("SELECT * FROM links WHERE code=? AND expires>?", code, now())
             if not row:
                 return self.json(403, {"error": "That code is wrong or has expired."})
+            self.went_well()
             q("DELETE FROM links WHERE code=?", code)
             token = secrets.token_urlsafe(32)
             name = str(body.get("name") or "My car")[:40]
@@ -694,8 +854,7 @@ class Handler(BaseHTTPRequestHandler):
         if HOSTED and car["paid_until"] <= now():
             return self.json(402, {"error": "Kilowatch Cloud isn't paid for this account."})
         if path == "/api/car/status":
-            status = {k: v for k, v in body.items() if k in STATUS_KEYS}
-            q("UPDATE cars SET status=?, last_seen=? WHERE id=?", json.dumps(status)[:8000], now(), car["id"])
+            q("UPDATE cars SET status=?, last_seen=? WHERE id=?", json.dumps(plain(body, STATUS_KEYS)), now(), car["id"])
             q("UPDATE commands SET state='expired', done=? WHERE car=? AND state='pending' AND created<?",
               now(), car["id"], now() - COMMAND_TTL)
             cmds = q("SELECT id, kind FROM commands WHERE car=? AND state='pending' ORDER BY id", car["id"])
@@ -704,11 +863,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.json(200, {"commands": [{"id": c["id"], "kind": c["kind"]} for c in cmds]})
         if path == "/api/car/ack":
             q("UPDATE commands SET state=?, result=?, done=? WHERE id=? AND car=?",
-              "done" if body.get("ok") else "failed", str(body.get("message", ""))[:300], now(), int(body.get("id", 0)), car["id"])
+              "done" if body.get("ok") else "failed", str(body.get("message", ""))[:300], now(), number(body.get("id")) or 0, car["id"])
             return self.json(200, {})
         if path == "/api/car/session":
-            s = {k: v for k, v in body.items() if k in SESSION_KEYS}
-            if not isinstance(s.get("start"), int):
+            s = plain(body, SESSION_KEYS)
+            if type(s.get("start")) is not int:
                 return self.json(400, {"error": "start"})
             q("INSERT OR REPLACE INTO sessions (car, start, data) VALUES (?,?,?)", car["id"], s["start"], json.dumps(s))
             q("DELETE FROM sessions WHERE car=? AND id NOT IN (SELECT id FROM sessions WHERE car=? ORDER BY start DESC LIMIT 500)",
@@ -722,10 +881,9 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(drives, list) or len(drives) > 200:
                 return self.json(400, {"error": "drives"})
             for d in drives:
-                if isinstance(d, dict) and isinstance(d.get("start"), int):
-                    q("INSERT OR REPLACE INTO drives (car, start, data) VALUES (?,?,?)", car["id"], d["start"],
-                      json.dumps({k: v[:60] if isinstance(v, str) else v for k, v in d.items()
-                                  if k in DRIVE_KEYS and (v is None or isinstance(v, (str, int, float)))}))
+                d = plain(d, DRIVE_KEYS, 60) if isinstance(d, dict) else {}
+                if type(d.get("start")) is int:
+                    q("INSERT OR REPLACE INTO drives (car, start, data) VALUES (?,?,?)", car["id"], d["start"], json.dumps(d))
             q("DELETE FROM drives WHERE car=? AND id NOT IN (SELECT id FROM drives WHERE car=? ORDER BY start DESC LIMIT 3000)",
               car["id"], car["id"])
             return self.json(200, {})
@@ -743,7 +901,7 @@ class Handler(BaseHTTPRequestHandler):
         if HOSTED and car["paid_until"] <= now():
             return self.json(402, {"error": "Kilowatch Cloud isn't paid for this account."})
         data = self.body(MAX_BACKUP)
-        if len(data) != int(self.headers.get("Content-Length") or 0) or not zipfile.is_zipfile(io.BytesIO(data)):
+        if len(data) != int(self.headers.get("Content-Length") or 0) or not whole_backup(data):
             return self.json(400, {"error": "not a whole backup"})
         q("INSERT INTO backups (account, car, name, created, data) VALUES (?,?,?,?,?)", car["account"], car["id"], car["name"], now(), data)
         trim_backups(car["id"])
@@ -761,10 +919,38 @@ class Handler(BaseHTTPRequestHandler):
         self.send(200, "ok", "text/plain")
 
 
+class Server(ThreadingHTTPServer):
+    """no more than MAX_CONNECTIONS at once: the rest are closed straight away"""
+    daemon_threads = True
+    request_queue_size = 64
+    room = threading.BoundedSemaphore(MAX_CONNECTIONS)
+
+    def process_request(self, request, client_address):
+        if not self.room.acquire(blocking=False):
+            return self.shutdown_request(request)
+        try:
+            super().process_request(request, client_address)
+        except Exception:                              # no thread was started
+            self.room.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.room.release()
+
+
 def main():
+    os.umask(0o077)                                    # the data is for this user alone, also when it's from before 0.2.3
+    for f in (DB, DB + "-wal", DB + "-shm"):
+        try:
+            os.chmod(f, 0o600)
+        except OSError:
+            pass
     db()
     port = int(os.environ.get("KW_PORT", "8080"))
-    srv = ThreadingHTTPServer(("0.0.0.0", port), Handler)
+    srv = Server(("0.0.0.0", port), Handler)
     sys.stderr.write("Kilowatch Cloud %s (%s) on port %d, data in %s\n" % (VERSION, MODE, port, DB))
     srv.serve_forever()
 

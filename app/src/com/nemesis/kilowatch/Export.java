@@ -31,7 +31,7 @@ final class Export {
     private Export() {}
 
     static final String[] ROOTS = { "/storage/usb0", "/storage/usb1", "/storage/usb2", "/mnt/media_rw/usb0", "/mnt/media_rw/usb1" };
-    static final String[] FILES = { "signals.csv", "signals.1.csv", "sessions.csv", "commands.log", "power.log", "power.1.log", "trips.csv", "drives.csv" };
+    static final String[] FILES = { "signals.csv", "signals.1.csv", "sessions.csv", "commands.log", "power.log", "power.1.log", "trips.csv", "pack.csv", "drives.csv" };
 
     /** drives: the drive log too */
     static String run(Context c, boolean drives) {

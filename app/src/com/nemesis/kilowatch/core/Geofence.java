@@ -35,7 +35,7 @@ public final class Geofence {
         return false;
     }
 
-    static boolean awayFrom(double lat, double lon, float accuracy, ChargePlan[] places) {
+    public static boolean awayFrom(double lat, double lon, float accuracy, ChargePlan[] places) {
         if (!awayArmed(places) || Float.isNaN(accuracy)) return false;
         for (int i = 0; i < places.length - 1; i++) {
             ChargePlan p = places[i];
@@ -52,6 +52,32 @@ public final class Geofence {
     private double lastLat = Double.NaN, lastLon = Double.NaN;   // the last position seen
     private boolean old;                                         // it was from before the car drove off: not used again
     private boolean sentHere, wasPlugged, sentAway;
+    private long lastDriving, parkedAt;
+    private int awaitingPark = -1;
+
+    /** Called after update on every reading. GPS can report the arrival just before or after Park. */
+    public boolean parkedOnArrival(int arrival, ChargePlan[] places, long now, Integer gearP, long fixAge, float accuracy) {
+        if (lastDriving > now || now - lastDriving > 60000) lastDriving = 0;
+        if (parkedAt > now || now - parkedAt > 30000) parkedAt = 0;
+        if (Integer.valueOf(0).equals(gearP)) {
+            lastDriving = now;
+            parkedAt = 0;
+        } else if (Integer.valueOf(1).equals(gearP) && lastDriving != 0) {
+            parkedAt = now;
+            lastDriving = 0;
+        }
+        if (at != awaitingPark || (lastDriving == 0 && parkedAt == 0)) awaitingPark = -1;
+        if (at < 0 || at >= places.length - 1) return false;
+        if (arrival == at && (lastDriving != 0 || parkedAt != 0)) awaitingPark = at;
+        if (awaitingPark != at || parkedAt == 0 || !Integer.valueOf(1).equals(gearP)) return false;
+        ChargePlan p = places[at];
+        // The exit margin keeps the place stable, but opening needs a fresh fix inside its radius.
+        if (old || fixAge < 0 || fixAge > 30000 || !hasSpot(p) || !(accuracy >= 0 && accuracy <= p.radius)
+                || !(meters(lastLat, lastLon, p.lat, p.lon) <= p.radius)) return false;
+        awaitingPark = -1;
+        parkedAt = 0;
+        return true;
+    }
 
     public Geofence() {}
 
