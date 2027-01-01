@@ -314,8 +314,79 @@ final class DashView extends View {
         if (h.shade()) cover(l, t, rr, b);   // a sheet's shade
     }
 
+    // The service attaches a window only as large as the floating card. Use the same sheet,
+    // drawing coordinates and hit targets as the dashboard without opening an activity.
+    int hover;
+    boolean pulse;
+    Runnable dismissHover;
+    private String hoverTitle, hoverText;
+    private Snapshot hoverSample;
+
+    String updateHover() {
+        Snapshot s = Monitor.latest;
+        if (hoverSample != s) { forecast = null; hoverSample = s; }
+        if (hover == Popups.REMINDER) {
+            hoverTitle = "Plug-in Reminder";
+            hoverText = Format.pct(s.soc) + "% battery · Your vehicle requires charging.";
+        } else {
+            SmartCharge.Forecast f = previewing(s) ? forecast(s) : null;
+            Tonight t = f != null ? f.picture : SmartCharge.tonight(getContext());
+            PlanStatus status = SmartCharge.live(getContext(), s);
+            boolean set = f == null && (status.hours == PlanStatus.Hours.CONFIRMED || status.hours == PlanStatus.Hours.SAVED);
+            hoverTitle = "Tonight’s Plan" + (set ? " · Schedule set" : f != null ? " · Preview" : "");
+            if (SmartCharge.vehicleHours(getContext(), s) || f == null && status.useCarSchedule()) {
+                hoverTitle = "Tonight’s Plan";
+                hoverText = "Vehicle charging hours in use";
+            } else if (t == null) hoverText = f != null && !f.reason.isEmpty() ? f.reason : "No active plan";
+            else if (t.holdUntil > 0) hoverText = "Hold and Wait · Recheck " + Format.day(t.holdUntil) + " " + Format.clock(t.holdUntil);
+            else if (t.start < 0) hoverText = "No charge needed tonight";
+            else if (!set && f == null && status.hours == PlanStatus.Hours.UNKNOWN) hoverText = "Checking vehicle charging hours…";
+            else hoverText = (t.minimum > 0 ? "Resume " : "Starts ") + Format.clock(t.start)
+                + " · Ready by " + Format.clock(t.end) + " · " + t.target + "%";
+        }
+        return hoverTitle + "/" + hoverText;
+    }
+
+    private void drawHover(Canvas canvas) {
+        c = canvas;
+        hits.clear();
+        boolean full = hover == Popups.FULL;
+        scale = Math.min(getWidth() / (full ? 1360f : 1120f), getHeight() / (full ? 680f : 200f));
+        ox = getWidth() / 2f - (full ? 960 : 560) * scale;
+        oy = getHeight() / 2f - (full ? 360 : 100) * scale;
+        framed = CcncLook.now != null;
+        inSheet = true;
+        canvas.save();
+        canvas.translate(ox, oy);
+        canvas.scale(scale, scale);
+        if (full) tonightSheet(Monitor.latest);
+        else {
+            int accent = hover == Popups.REMINDER ? 0xffff972f : CYAN;
+            r.set(12, 12, 1108, 188);
+            p.setStyle(Paint.Style.FILL);
+            if (pulse) glowRect(r, 26, 12, tint(accent, 200));
+            p.setColor(0xeb101f2b); c.drawRoundRect(r, 26, 26, p);
+            p.clearShadowLayer();
+            p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(pulse ? 8 : 2.5f);
+            p.setColor(accent); c.drawRoundRect(r, 26, 26, p); p.setStyle(Paint.Style.FILL);
+            if (hover == Popups.REMINDER) {
+                p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(5); p.setColor(accent);
+                c.drawLine(82, 64, 82, 81, p); c.drawLine(106, 64, 106, 81, p);
+                r.set(69, 81, 119, 119); c.drawRoundRect(r, 10, 10, p);
+                c.drawLine(94, 119, 94, 136, p); p.setStyle(Paint.Style.FILL);
+            } else smartMark(94, 100, 72, true);
+            text(hoverTitle, 166, 87, 36, accent, medium, Paint.Align.LEFT);
+            text(fitW(hoverText, 798, 31), 166, 139, 31, TEXT, regular, Paint.Align.LEFT);
+            r.set(980, 56, 1068, 144); wash(r, 44);
+            text("×", 1024, 115, 48, TEXT, regular, Paint.Align.CENTER);
+            hit(964, 36, 1084, 164, dismissHover);
+        }
+        canvas.restore();
+    }
+
     @Override
     protected void onDraw(Canvas canvas) {
+        if (hover != 0) { drawHover(canvas); return; }
         if (race != null && !(pixelMode && parkedNow())) race = null;   // out of Park: over, and the plain screen
         if (pixels()) drawPixels(canvas); else drawAll(canvas);
     }
@@ -772,6 +843,7 @@ final class DashView extends View {
         if (costOf != null && a == null) paidSheet(costOf);
         else if (a == null && !(page == 0 && newsWanted()) && condAsked()) condSheet();
         else if (a == null && !(page == 0 && newsWanted()) && wakesAsked()) wakeSheet();
+        if (picking != 0) placePicker();
         unshift(E / 2);
         pressed(t);   // tap targets are kept in the view's own coordinates
         canvas.restore();
@@ -1031,8 +1103,6 @@ final class DashView extends View {
     }
 
     // Keep the existing Tonight's Plan value. The former Drives selection falls back to Overview.
-    private boolean arrivalPlan() { return prefs().getInt("arrivalPage", 0) == 2; }
-
     void openOnEnd() {
         boolean sessions = prefs().getBoolean("endSessions", false);
         go(sessions ? 2 : 0);
@@ -1041,19 +1111,16 @@ final class DashView extends View {
     }
 
     void openOnArrival() {
-        go(0);
-        if (arrivalPlan()) {
-            Snapshot s = Monitor.latest;
-            forecast = null;
-            tonightOpen = SmartCharge.vehicleHours(getContext(), s) || (previewing(s)
-                ? forecast(s).picture != null : SmartCharge.tonight(getContext()) != null);
-        }
+        boolean drives = Plans.parking(prefs()) == 2;
+        go(drives ? 2 : 0);
+        showDrives = drives;
+        showTrips = false;
         invalidate();
     }
 
-
     /** a tab from its start, with nothing open on it */
     void go(int tab) {
+        picking = 0;
         page = tab;
         costOf = null; forgetChargers = false;
         editing = false; placeSheet = 0; costEdit = false; remotePage = menuSub = 0; session = null; drive = null; trip = null; drivesFrom = chargesFrom = 0; presetIdx = -1; profileOpen = tonightOpen = false; powerOpen = false; planEdit = false; sessionFromCharging = false;
@@ -3269,14 +3336,22 @@ final class DashView extends View {
         SmartCharge.Forecast estimate = previewing(snap) ? forecast(snap) : null;
         Tonight saved = SmartCharge.tonight(getContext());
         final Tonight t = estimate != null ? estimate.picture : saved == null ? null : saved.forDisplay(snap);
-        dim(0xC8040A0E);
+        if (hover == 0) dim(0xC8040A0E);
         hit(-E / 2, 0, lw - E / 2, H, null);
         r.set(300, 40, 1620, 680);
         glowRect(r, 18, 18, 0x40000000);
         p.clearShadowLayer();
         p.setColor(0xFF0F171F); c.drawRoundRect(r, 18, 18, p);
+        glowRect(r, 18, 12, tint(CYAN, 88));
         card(300, 40, 1620, 680);
-        button("Done", 1410, 598, 1580, 662, true, true, new Runnable() { public void run() { tonightOpen = false; } });
+        p.clearShadowLayer();
+        plain = true;
+        p.setColor(0x0effffff);
+        plain = false;
+        c.drawRoundRect(r, 18, 18, p);
+        p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(2.5f); p.setColor(tint(CYAN, 215));
+        c.drawRoundRect(r, 18, 18, p); p.setStyle(Paint.Style.FILL);
+        button("Done", 1410, 598, 1580, 662, true, true, new Runnable() { public void run() { tonightOpen = false; if (dismissHover != null) dismissHover.run(); } });
         if (SmartCharge.vehicleHours(getContext(), snap)) { vehicleHoursSheet(snap); return; }
         boolean unplugged = estimate != null && snap != null && !snap.plugged;
         PlanStatus check = SmartCharge.live(getContext(), snap);
@@ -3721,6 +3796,14 @@ final class DashView extends View {
         text("plugged in, this month", 160, 680, 24, GREY, regular, Paint.Align.LEFT);
     }
 
+    private void pendingRow(String name, String detail, float cost) {
+        r.set(696, 124, 1860 + E, 236);
+        p.setColor(tint(CYAN, 32)); c.drawRoundRect(r, 15, 15, p);
+        text(fitW("Pending Data" + (name.isEmpty() ? "" : " · " + name), 770 + E, 31), 720, 169, 31, CYAN, medium, Paint.Align.LEFT);
+        text(fitW(detail, 770 + E, 28), 720, 212, 28, TEXT, regular, Paint.Align.LEFT);
+        if (!Float.isNaN(cost)) text(Format.money(cost) + " estimated", 1820 + E, 192, 31, TEXT, medium, Paint.Align.RIGHT);
+    }
+
     private void history() {
         List<Sessions.Session> h = Monitor.sessions == null ? null : Monitor.sessions.history();
         card(128, 24, 640, 696);
@@ -3809,17 +3892,22 @@ final class DashView extends View {
         chip("Drives", 858, 40, 994, 102, showDrives && !showTrips, new Runnable() { public void run() { showDrives = true; showTrips = false; drivesFrom = 0; } });
         chip("Trips", 1006, 40, 1130, 102, showDrives && showTrips, new Runnable() { public void run() { showDrives = showTrips = true; } });
         if (showDrives) { if (showTrips) trips(); else drives(); return; }
+        Sessions.Session active = Monitor.sessions == null ? null : Monitor.sessions.current();
+        boolean pending = active != null && Monitor.latest != null && !Monitor.latest.charging && Monitor.latest.plugged;
+        if (pending && chargesFrom == 0) pendingRow(active.where, (active.fast() ? "DC" : "AC") + " · "
+            + Format.pct(active.soc0) + "% → " + Format.pct(active.soc1) + "% · " + Format.num(active.kwh, 1) + " kWh", active.cost);
         if (h == null || h.isEmpty()) {
-            text("None yet: sessions show here once the car has charged.", 700, 150, 26, DIM, regular, Paint.Align.LEFT);
+            if (!pending) text("None yet: sessions show here once the car has charged.", 700, 150, 26, DIM, regular, Paint.Align.LEFT);
             return;
         }
+        final int rows = pending ? LIST_ROWS - 2 : LIST_ROWS;
         final int all = h.size();
-        if (all > LIST_ROWS) {
-            button("Newer", 1572 + E, 40, 1706 + E, 102, false, chargesFrom > 0, new Runnable() { public void run() { chargesFrom = Math.max(0, chargesFrom - LIST_ROWS); } });
-            button("Older", 1722 + E, 40, 1856 + E, 102, false, chargesFrom + LIST_ROWS < all, new Runnable() { public void run() { if (chargesFrom + LIST_ROWS < all) chargesFrom += LIST_ROWS; } });
+        if (all > rows) {
+            button("Newer", 1572 + E, 40, 1706 + E, 102, false, chargesFrom > 0, new Runnable() { public void run() { chargesFrom = Math.max(0, chargesFrom - rows); } });
+            button("Older", 1722 + E, 40, 1856 + E, 102, false, chargesFrom + rows < all, new Runnable() { public void run() { if (chargesFrom + rows < all) chargesFrom += rows; } });
         }
-        float y = 150;
-        for (int i = h.size() - 1 - chargesFrom, n = 0; i >= 0 && n < LIST_ROWS; i--, n++, y += 68) {
+        float y = pending && chargesFrom == 0 ? 285 : 150;
+        for (int i = h.size() - 1 - chargesFrom, n = 0; i >= 0 && n < rows; i--, n++, y += 68) {
             final Sessions.Session x = h.get(i);
             int A = "dc".equals(x.kind) ? AMBER : CYAN;
             text(Format.day(x.start), 700, y, 26, TEXT, regular, Paint.Align.LEFT);
@@ -4004,16 +4092,25 @@ final class DashView extends View {
     private void drives() {
         final List<com.nemesis.kilowatch.core.Drives.Drive> l = Monitor.drives == null ? new ArrayList<com.nemesis.kilowatch.core.Drives.Drive>() : Monitor.drives.history();
         Snapshot s = Monitor.latest;
+        com.nemesis.kilowatch.core.Drives.Drive active = Monitor.drives == null ? null : Monitor.drives.pending();
+        boolean pending = active != null && s != null && s.park;
+        if (pending && drivesFrom == 0) {
+            float rate = Monitor.sessions == null ? Float.NaN : Drives.rate(Monitor.sessions.history(), capKwh());
+            pendingRow(route(active), Format.num(s.miles ? active.km() / 1.609344f : active.km(), 1) + " " + Format.unit(s) + " · "
+                + Format.duration((int) ((active.end - active.start) / 60000)) + " · " + Format.num(active.kwh(), 1)
+                + " kWh · " + Format.efficiency(s, active.km(), active.kwh()), active.kwh() * rate);
+        }
+        final int rows = pending ? LIST_ROWS - 2 : LIST_ROWS;
         if (l.isEmpty() || s == null) {
-            text(prefs().getBoolean("driveLog", true) ? "None yet: each drive shows here once the car is switched off." : "The drive log is off (Settings > Help and privacy).", 700, 150, 26, DIM, regular, Paint.Align.LEFT);
+            if (!pending) text(prefs().getBoolean("driveLog", true) ? "None yet: each drive shows here once the car is switched off." : "The drive log is off (Settings > Help and privacy).", 700, 150, 26, DIM, regular, Paint.Align.LEFT);
             return;
         }
-        if (l.size() > LIST_ROWS) {
-            button("Newer", 1572 + E, 40, 1706 + E, 102, false, drivesFrom > 0, new Runnable() { public void run() { drivesFrom = Math.max(0, drivesFrom - LIST_ROWS); } });
-            button("Older", 1722 + E, 40, 1856 + E, 102, false, drivesFrom + LIST_ROWS < l.size(), new Runnable() { public void run() { if (drivesFrom + LIST_ROWS < l.size()) drivesFrom += LIST_ROWS; } });
+        if (l.size() > rows) {
+            button("Newer", 1572 + E, 40, 1706 + E, 102, false, drivesFrom > 0, new Runnable() { public void run() { drivesFrom = Math.max(0, drivesFrom - rows); } });
+            button("Older", 1722 + E, 40, 1856 + E, 102, false, drivesFrom + rows < l.size(), new Runnable() { public void run() { if (drivesFrom + rows < l.size()) drivesFrom += rows; } });
         }
-        float y = 150;
-        for (int i = l.size() - 1 - drivesFrom, n = 0; i >= 0 && n < LIST_ROWS; i--, n++, y += 68) {
+        float y = pending && drivesFrom == 0 ? 285 : 150;
+        for (int i = l.size() - 1 - drivesFrom, n = 0; i >= 0 && n < rows; i--, n++, y += 68) {
             final com.nemesis.kilowatch.core.Drives.Drive d = l.get(i);
             text(Format.day(d.start), 700, y, 26, TEXT, regular, Paint.Align.LEFT);
             text(Format.clock(d.start), 790 + Math.min(24, E / 8), y, 24, DIM, regular, Paint.Align.LEFT);
@@ -4485,7 +4582,7 @@ final class DashView extends View {
             c.drawRoundRect(r, k, k, p);
         }
         p.setStyle(Paint.Style.FILL);
-        text(fitW(title, room, 32), x, y + (now == null ? 57 : 52), 32, TEXT, medium, Paint.Align.LEFT);
+        text(fitW(title, room, 32), x, y + (now == null ? 57 : 52), 32, run == null ? GREY : TEXT, medium, Paint.Align.LEFT);
         if (now != null) wrap(now, x, y + 92, room, 28, color);
     }
 
@@ -4550,7 +4647,7 @@ final class DashView extends View {
         if (page != 3) return "";
         if (section == 4 && remotePage > 0) return REMOTE[remotePage - 1];
         if (section == 0 && menuSub > 0) return "Car color";
-        return section == 2 && menuSub > 0 ? menuSub == 1 ? "Head unit star key" : "Steering wheel star key" : "";
+        return section == 2 && menuSub > 0 ? menuSub == 1 ? "Head unit star key" : menuSub == 2 ? "Steering wheel star key" : menuSub == 3 ? "Plug-in reminder" : menuSub == 4 ? "When parking" : "Open on charge end" : "";
     }
 
     private void settings(Snapshot s) {
@@ -4823,7 +4920,7 @@ final class DashView extends View {
     /** a star key's line: what it does, or how a change is going */
     private void keyItem(String title, int now, StarKey.Pending pending, long stuckMs, String said, long saidAt, boolean fixed, int held, Runnable run) {
         long t = System.currentTimeMillis();
-        String say = fixed ? (now == StarKey.OFF ? "Set it in the car's button settings" : StarKey.NAMES[now] + ", from the car's button settings") : now == StarKey.OFF ? "As the car's own button settings say" : StarKey.NAMES[now];
+        String say = fixed ? (now == StarKey.OFF ? "Set it in the car's button settings" : StarKey.NAMES[now] + ", from the car's button settings") : now == StarKey.OFF ? "Using vehicle settings" : StarKey.NAMES[now];
         if (held != StarKey.OFF) say = (now == StarKey.OFF ? "Press: the car's setting" : StarKey.NAMES[now]) + " \u00b7 Hold: " + StarKey.NAMES[held];
         int color = DIM;
         if (pending != null) {
@@ -4835,7 +4932,144 @@ final class DashView extends View {
         item(title, say, color, true, true, run);
     }
 
+    private int picking; // 1 reminder, 2 parking
+
+    private void eventRow(String label, String value, boolean checked, Runnable action) {
+        if (!take(98, action)) return;
+        float y = ly - 49;
+        text(label, LL + 44, y + 11, 31, action == null ? GREY : TEXT, medium, Paint.Align.LEFT);
+        if (value != null) {
+            text(fitW(value, LR - LL - 450, 28), LR - 92, y + 10, 28, action == null ? GREY : CYAN, regular, Paint.Align.RIGHT);
+            if (action != null) chevron(LR - 48, y, TEXT);
+        } else box(LR - 58, y, checked, true);
+    }
+
+    private void box(float x, float y, boolean on, boolean enabled) {
+        r.set(x - 19, y - 19, x + 19, y + 19);
+        p.setStyle(on ? Paint.Style.FILL : Paint.Style.STROKE);
+        p.setColor(!enabled ? GREY : on ? CYAN : DIM);
+        p.setStrokeWidth(3);
+        c.drawRoundRect(r, 8, 8, p);
+        if (on) {
+            p.setStyle(Paint.Style.STROKE);
+            p.setColor(0xff06161c);
+            p.setStrokeWidth(5);
+            c.drawLine(x - 10, y, x - 2, y + 8, p);
+            c.drawLine(x - 2, y + 8, x + 11, y - 7, p);
+        }
+        p.setStyle(Paint.Style.FILL);
+    }
+
+    private void choose(String label, String[] names, int selected, final String key) {
+        if (!take(120, null)) return;
+        text(label, LL + 44, ly - 86, 31, TEXT, medium, Paint.Align.LEFT);
+        float w = (LR - LL - 72) / names.length;
+        for (int i = 0; i < names.length; i++) {
+            final int n = i;
+            float l = LL + 42 + w * i, right = l + w - 12;
+            Runnable set = new Runnable() {
+                public void run() {
+                    SharedPreferences.Editor e = prefs().edit();
+                    e.putInt(key, n);
+                    e.apply();
+                }
+            };
+            // Only the visible part of a scrolling row should receive taps.
+            chip(names[i], l, ly - 68, right, ly - 8, i == selected, null);
+            rowHit(l, ly - 68, right, ly - 8, set);
+        }
+    }
+
+    private String placeSummary(boolean parking) {
+        if (parking && prefs().getBoolean("parkEverywhere", false)) return "Everywhere";
+        int mask = Plans.selected(getContext(), parking);
+        if (!SmartCharge.anySpot(getContext())) return "No saved places yet";
+        if (mask == 0) return parking ? "None" : "Off";
+        if (Integer.bitCount(mask) == 1) return Plans.place(getContext(), Integer.numberOfTrailingZeros(mask)).name;
+        return Integer.bitCount(mask) + " places";
+    }
+
+    private void selectPlaces(boolean parking, int mask) {
+        SharedPreferences.Editor e = prefs().edit();
+        if (parking) e.putInt("parkPlaces", mask);
+        else e.putInt("reminderPlaces", mask).putBoolean("plugReminder", mask != 0);
+        e.apply();
+    }
+
+    private void placePicker() {
+        final boolean parking = picking == 2, everywhere = parking && prefs().getBoolean("parkEverywhere", false);
+        final int count = Plans.own(getContext()), mask = Plans.selected(getContext(), parking), all = (1 << count) - 1;
+        sheet(260, 86, 1660, 634);
+        text((parking ? "When parking" : "Plug-in reminder") + " · Places", 310, 160, 36, TEXT, medium, Paint.Align.LEFT);
+        text(everywhere ? "Everywhere" : Integer.bitCount(mask) + " of " + count + " selected", 1610, 160, 28, CYAN, medium, Paint.Align.RIGHT);
+        for (int i = 0; i < count + (parking ? 1 : 0); i++) {
+            final int bit = 1 << i;
+            boolean global = i == count, enabled = global || !everywhere, on = global ? everywhere : (mask & bit) != 0;
+            float x = 310 + i % 4 * 330, y = 204 + i / 4 * 150;
+            r.set(x, y, x + 310, y + 128);
+            wash(r, 14);
+            if (on && enabled) {
+                p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(2); p.setColor(CYAN);
+                c.drawRoundRect(r, 14, 14, p); p.setStyle(Paint.Style.FILL);
+            }
+            box(x + 42, y + 64, on, enabled);
+            ChargePlan place = global ? null : Plans.place(getContext(), i);
+            boolean missing = !global && !com.nemesis.kilowatch.core.Geofence.hasSpot(place);
+            text(fitW(global ? "Everywhere" : place.name, 222, 29), x + 78, y + (missing ? 57 : 74), 29, enabled ? TEXT : GREY, medium, Paint.Align.LEFT);
+            if (missing) text("Spot not saved", x + 78, y + 93, 23, enabled ? AMBER : GREY, regular, Paint.Align.LEFT);
+            if (enabled) hit(x, y, x + 310, y + 128, global ? flip("parkEverywhere", false) : new Runnable() {
+                public void run() { selectPlaces(parking, mask ^ bit); }
+            });
+        }
+        if (count == 0) text("No saved places yet", 960, 330, 31, DIM, regular, Paint.Align.CENTER);
+        button(mask == all ? "Select none" : "Select all", 310, 520, 580, 594, false, !everywhere && count > 0, new Runnable() {
+            public void run() { selectPlaces(parking, mask == all ? 0 : all); }
+        });
+        button("Done", 1380, 520, 1610, 594, true, true, new Runnable() { public void run() { picking = 0; } });
+    }
+
+    private static final String[] PARK = { "Off", "Overview", "Drives" }, HOME_PLAN = { "Off", "Notice", "Full Plan" },
+        END = { "Off", "Overview", "Charging Sessions" };
+
+    private void eventSettings(final SharedPreferences sp, final Context ctx, int below, int page, int plan, int end) {
+        String tip;
+        if (menuSub == 3) {
+            spin("Remind me below", below + "%", threshold(below - 5), threshold(below + 5));
+            check("Play audible warning tone", null, sp.getBoolean("reminderTone", false), flip("reminderTone", false));
+            eventRow("Places", placeSummary(false), false, new Runnable() { public void run() { picking = 1; } });
+            tip = "When you park below this level and stay unplugged, the reminder takes priority over Tonight’s Plan. Clear all places to turn it off.";
+        } else if (menuSub == 4) {
+            choose("Open when shifting into Park", PARK, page, "parkPage");
+            eventRow("Places", placeSummary(true), false, new Runnable() { public void run() { picking = 2; } });
+            tick("Automatically return when moving again", null, DIM, page != 0 && sp.getBoolean("parkReturn", false), false, page == 0 ? null : flip("parkReturn", false));
+            if (take(50, null)) text("At " + SmartCharge.home(ctx), LL + 44, ly - 14, 28, CYAN, medium, Paint.Align.LEFT);
+            choose("Display Tonight’s Plan", HOME_PLAN, plan, "homePlan");
+            tip = "Return to the previous screen when moving again if Kilowatch opened automatically. At Home, Tonight’s Plan appears over any menu, even when automatic opening is off.";
+        } else {
+            for (int i = 0; i < END.length; i++) {
+                final int choice = i;
+                tick(END[i], null, DIM, i == end, true, new Runnable() { public void run() {
+                    sp.edit().putBoolean("openOnEnd", choice != 0).putBoolean("endSessions", choice == 2).apply();
+                } });
+            }
+            check("Show charge end notice", null, sp.getBoolean("chargeEndPopup", true), flip("chargeEndPopup", true));
+            tip = "After a minute without charging while still plugged in. Planned pauses won’t open Kilowatch.";
+        }
+        endList();
+        guide(tip, 108);
+    }
+
+    private Runnable threshold(final int value) {
+        return new Runnable() { public void run() {
+            prefs().edit().putInt("plugBelow", Math.max(10, Math.min(100, value))).apply();
+        } };
+    }
+
     private void listKeys(SharedPreferences sp, final Context ctx) {
+        int below = sp.getInt("plugBelow", com.nemesis.kilowatch.core.PlugReminder.DEFAULT_BELOW);
+        int page = Math.max(0, Math.min(2, Plans.parking(sp))), plan = Math.max(0, Math.min(2, Plans.homePlan(sp)));
+        int end = !sp.getBoolean("openOnEnd", false) ? 0 : sp.getBoolean("endSessions", false) ? 2 : 1;
+        if (menuSub >= 3) { eventSettings(sp, ctx, below, page, plan, end); return; }
         final boolean wheel = menuSub == 2, mod = StarKey.asMod(ctx);
         if (menuSub > 0) {
             StarKey.Pending go = wheel ? StarKey.wheelPending : StarKey.headPending;
@@ -4861,19 +5095,12 @@ final class DashView extends View {
         keyItem("Head unit star key", StarKey.shown(false), StarKey.headPending, StarKey.STUCK_MS, StarKey.headSaid, StarKey.headSaidAt, mod, StarKey.hold(ctx, false), sub(1));
         keyItem("Steering wheel star key", StarKey.shown(true), StarKey.wheelPending, StarKey.WHEEL_STUCK_MS, StarKey.wheelSaid, StarKey.wheelSaidAt, mod, StarKey.hold(ctx, true), sub(2));
         heading("Pop-ups");
-        check("When a charge ends", "Finished, or stopped short while still plugged in", sp.getBoolean("chargeEndPopup", true), flip("chargeEndPopup", true));
-        final int below = sp.getInt("plugBelow", com.nemesis.kilowatch.core.PlugReminder.DEFAULT_BELOW);
-        boolean rem = sp.getBoolean("plugReminder", false), spot = SmartCharge.anySpot(ctx);
-        String missingSpot = "Not working yet: save a place's spot first (Plan, Edit, then the place)";
-        tick("Plug-in reminder", rem && !spot ? missingSpot : "When you arrive at a place and don't plug in",
-            rem && !spot ? AMBER : DIM, rem, false, flip("plugReminder", false));
-        final Runnable less = new Runnable() { public void run() { prefs().edit().putInt("plugBelow", com.nemesis.kilowatch.core.PlugReminder.level(String.valueOf(below - 5))).apply(); } },
-            more = new Runnable() { public void run() { prefs().edit().putInt("plugBelow", com.nemesis.kilowatch.core.PlugReminder.level(String.valueOf(below + 5))).apply(); } };
-        if (rem) spin("Only below", below + "%", less, more);
-        boolean open = sp.getBoolean("openAtHome", false), homeSpot = SmartCharge.homeSpot(ctx);
-        tick("Open at " + SmartCharge.home(ctx), open && !homeSpot ? "Not working yet: save its spot first (Plan, Edit, then the place)" : "When you arrive and shift into Park",
-            open && !homeSpot ? AMBER : DIM, open, false, flip("openAtHome", false));
-        check("Open on plug-in", "If the head unit's screen is on", sp.getBoolean("openOnPlug", false), flip("openOnPlug", false));
+        String where = placeSummary(false);
+        eventRow("Plug-in reminder", Plans.selected(ctx, false) == 0 ? "Off" : where + " · Below " + below + "%", false, sub(3));
+        eventRow("When parking", PARK[page] + (plan == 0 ? "" : " · " + HOME_PLAN[plan]), false, sub(4));
+        eventRow("Open on plug-in", null, sp.getBoolean("openOnPlug", false), flip("openOnPlug", false));
+        eventRow("Open DC charging cost dialog", null, ChargeCost.dc(ctx), flip("dcCostAsk", ChargeCost.on(ctx)));
+        eventRow("Open on charge end", END[end], false, sub(5));
         endList();
         guide(mod ? "With HMG-API, a short press is set in the car's own button settings, where Kilowatch is one of the choices."
             : "The star keys can precondition the battery, open the charge port or open Kilowatch. Opening the car's own button settings turns them off again.", 108);
@@ -4886,7 +5113,9 @@ final class DashView extends View {
         } });
         else opens("AC (home)", String.format(java.util.Locale.US, "$%.2f per kWh", sp.getFloat("homeRate", 0.17f)), new Runnable() { public void run() { askRate(false); } });
         opens("DC (public)", String.format(java.util.Locale.US, "$%.2f per kWh", sp.getFloat("publicRate", 0.48f)), new Runnable() { public void run() { askRate(true); } });
-        check("Ask what a charge costs", "Away from your places, once for each charge", ChargeCost.on(getContext()), flip(ChargeCost.ON, true));
+        check("Ask what an AC charge costs", "Away from your places. DC is under Keys and pop-ups.", ChargeCost.on(getContext()), new Runnable() {
+            public void run() { prefs().edit().putBoolean("dcCostAsk", ChargeCost.dc(getContext())).putBoolean(ChargeCost.ON, !ChargeCost.on(getContext())).apply(); }
+        });
         final int many = ChargeCost.known(getContext()).size();
         if (many > 0) opens("Remembered chargers", forgetChargers ? "Tap again to forget " + (many == 1 ? "it" : "all " + many) : many + ". Tap to forget them", new Runnable() { public void run() {
             if (forgetChargers) ChargeCost.forget(getContext());

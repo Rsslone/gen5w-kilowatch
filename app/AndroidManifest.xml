@@ -14,6 +14,7 @@
   <!-- This head unit's activity manager checks GET_TASKS inside Activity.finish(): without it,
        the top bar's Back can crash the app (Battery Watchdog #37; HMG-API declares it too). -->
   <uses-permission android:name="android.permission.GET_TASKS" />
+  <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
   <application
       android:label="Kilowatch"
       android:icon="@drawable/ic_launcher"

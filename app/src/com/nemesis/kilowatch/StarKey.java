@@ -157,9 +157,13 @@ public final class StarKey extends BroadcastReceiver {
         c.startActivity(screen(c).putExtra("onPlug", onPlug));
     }
 
-    /** the Charging page, on shifting into Park at Home */
+    /** the selected parking page, once on arrival */
     static void openOnArrival(Context c) {
         c.startActivity(screen(c).putExtra("onPlug", true).putExtra("arrival", true));
+    }
+
+    static void openOnEnd(Context c) {
+        c.startActivity(screen(c).putExtra("onPlug", true).putExtra("chargeEnd", true));
     }
 
     private static Intent screen(Context c) {
@@ -399,6 +403,8 @@ public final class StarKey extends BroadcastReceiver {
             Monitor.notice("Wheel star key: " + m);
         }
     }
+
+    static boolean rearView() throws Exception { return Boolean.TRUE.equals(mode("isRearViewOn")); }
 
     private static Object mode(String method, String... args) throws Exception {
         Object b = Class.forName("android.os.ServiceManager").getMethod("getService", String.class).invoke(null, "com.hkmc.micom.mode");

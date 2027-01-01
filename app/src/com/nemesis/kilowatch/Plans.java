@@ -114,14 +114,36 @@ final class Plans {
         return n;
     }
 
+    static int without(int mask, int i) {
+        return (mask & ((1 << i) - 1)) | ((mask >> (i + 1)) << i);
+    }
+
+    static int selected(Context c, boolean parking) {
+        SharedPreferences s = c.getSharedPreferences("settings", Context.MODE_PRIVATE);
+        int all = (1 << own(c)) - 1;
+        if (parking) return s.getInt("parkPlaces", s.getBoolean("openAtPlaces", false) ? all : 1) & all;
+        return s.getInt("reminderPlaces", s.getBoolean("plugReminder", false) ? all : 0) & all;
+    }
+
+    static int parking(SharedPreferences s) {
+        return s.getInt("parkPage", s.getBoolean("openAtHome", false) || s.getBoolean("openAtPlaces", false) ? 1 : 0);
+    }
+
+    static int homePlan(SharedPreferences s) {
+        return s.getInt("homePlan", parking(s) != 0 && s.getInt("arrivalPage", 0) == 2 ? 2 : 0);
+    }
+
     /** deletes one of the owner's places ("Anywhere else" stays) */
     static void delete(Context c, int i) {
         int n = own(c);
         if (i < 0 || i >= n) return;
+        SharedPreferences.Editor choices = c.getSharedPreferences("settings", Context.MODE_PRIVATE).edit();
+        int rem = without(selected(c, false), i);
+        choices.putInt("reminderPlaces", rem).putBoolean("plugReminder", rem != 0)
+            .putInt("parkPlaces", without(selected(c, true), i)).putInt("fenceAt", -1).apply();
         SharedPreferences.Editor e = prefs(c).edit();
         for (int k = i; k < n - 1; k++) e.putString("place" + k, place(c, k + 1).encode());
         e.remove("place" + (n - 1)).putInt("placeCount", n - 1).apply();
-        c.getSharedPreferences("settings", Context.MODE_PRIVATE).edit().putInt("fenceAt", -1).apply();
         listVersion++;
     }
 

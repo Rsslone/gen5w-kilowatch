@@ -9,6 +9,17 @@ import android.view.WindowManager;
 /** The dashboard: one full-screen view; the Monitor service does the reading. */
 public final class MainActivity extends Activity {
     private DashView view;
+    private boolean returnOnMove;
+    private final Runnable moving = new Runnable() {
+        public void run() {
+            if (!front || !returnOnMove) return;
+            Integer speed = ChargePort.speed();
+            if (speed != null && speed > 0 && Integer.valueOf(0).equals(ChargePort.park())) {
+                returnOnMove = false;
+                moveTaskToBack(true);
+            } else view.postDelayed(this, 700);
+        }
+    };
 
     @Override
     protected void onCreate(Bundle b) {
@@ -43,8 +54,14 @@ public final class MainActivity extends Activity {
 
     /** the page asked for: a held star key opens the keys' (StarKey.Held), "Open Energy" the Energy page */
     private void keys(Intent i) {
+        returnOnMove = false;
         if (i != null && i.getBooleanExtra("arrival", false)) {
-            view.go(0);
+            returnOnMove = !front && getSharedPreferences("settings", MODE_PRIVATE).getBoolean("parkReturn", false);
+            view.openOnArrival();
+            return;
+        }
+        if (i != null && i.getBooleanExtra("chargeEnd", false)) {
+            view.openOnEnd();
             view.invalidate();
             return;
         }
@@ -79,6 +96,7 @@ public final class MainActivity extends Activity {
         super.onResume();
         Monitor.fast = true;
         front = true;
+        if (returnOnMove) view.postDelayed(moving, 700);
         view.removeCallbacks(again);
         again.run();
         frame();
@@ -89,6 +107,8 @@ public final class MainActivity extends Activity {
     protected void onPause() {
         Monitor.fast = false;
         front = false;
+        returnOnMove = false;
+        view.removeCallbacks(moving);
         view.removeCallbacks(again);
         media.listen(false);
         super.onPause();

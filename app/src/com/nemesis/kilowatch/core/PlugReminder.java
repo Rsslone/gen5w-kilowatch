@@ -2,8 +2,8 @@ package com.nemesis.kilowatch.core;
 
 /**
  * The plug-in reminder (Settings > Keys and pop-ups, off by default): on arriving at one of the owner's
- * saved places with the battery below the level they chose, and not plugged in, the car's own
- * pop-up says so. It only reads the car; nothing is sent to it. Once per arrival (the geofence
+ * saved places with the battery below the level they chose, and not plugged in, an overlay
+ * reminds the driver in Park. It only reads the car; nothing is sent to it. Once per arrival (the geofence
  * reports each arrival once), never for "Anywhere else".
  */
 public final class PlugReminder {
@@ -11,9 +11,13 @@ public final class PlugReminder {
 
     public static final int DEFAULT_BELOW = 50;
 
+    public static boolean due(boolean anywhereElse, float soc, boolean plugged, int below) {
+        return !anywhereElse && !plugged && soc >= 0 && soc < below;
+    }
+
     /** the pop-up's text, or null when there's nothing to remind */
     public static String message(String place, boolean anywhereElse, float soc, boolean plugged, int below) {
-        if (anywhereElse || plugged || Float.isNaN(soc) || below <= 0 || soc >= below) return null;
+        if (!due(anywhereElse, soc, plugged, below)) return null;
         return "At " + place + " with " + Level.whole(soc) + "% (below " + below + "%): plug in?";
     }
 

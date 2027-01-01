@@ -25,6 +25,8 @@ final class ChargeCost {
 
     static SharedPreferences prefs(Context c) { return c.getSharedPreferences("settings", Context.MODE_PRIVATE); }
     static boolean on(Context c) { return prefs(c).getBoolean(ON, true); }
+    static boolean dc(Context c) { return prefs(c).getBoolean("dcCostAsk", on(c)); }
+    private static boolean enabled(Context c, Sessions.Session x) { return x != null && x.fast() ? dc(c) : on(c); }
     static CostAsk ask(Context c) { if (ask == null) ask = CostAsk.decode(prefs(c).getString(STATE, "")); return ask; }
     static Chargers known(Context c) { if (known == null) known = Chargers.decode(prefs(c).getString(CHARGERS, "")); return known; }
     /** the settings were replaced (a restored backup), or a test starts over */
@@ -44,7 +46,7 @@ final class ChargeCost {
         String was = a.encode();
         // Home needs a spot: without it a charge there would look like one away
         boolean away = Geofence.hasSpot(places[0]) && fix && accuracy <= 100 && Monitor.place.isEmpty() && Geofence.awayFrom(lat, lon, accuracy, places);
-        int r = a.step(x, away, lat, lon, known(c), on(c), s.time);
+        int r = a.step(x, away, lat, lon, known(c), enabled(c, x), s.time);
         if (!a.encode().equals(was)) save(c);
         if (r == CostAsk.KNOWN) {
             boolean hour = !Float.isNaN(a.hourly);
@@ -64,13 +66,13 @@ final class ChargeCost {
         if (x == null) {        // too short to be logged
             a.asking = 0; save(c);
         }
-        return x;
+        return enabled(c, x) ? x : null;
     }
 
     /** the charge under way at a charger away from the owner's places, whose price the Charging page shows and changes; or null */
     static Sessions.Session here(Context c) {
         Sessions.Session x = Monitor.sessions == null ? null : Monitor.sessions.current();
-        return x != null && remembers(c, x) && (x.priced() || on(c)) ? x : null;
+        return x != null && remembers(c, x) && (x.priced() || enabled(c, x)) ? x : null;
     }
 
     /** its price in a few words: saved for next time, a bill for this one, or not given yet */

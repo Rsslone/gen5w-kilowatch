@@ -89,6 +89,9 @@ public final class Drives {
         if (open != null) live = open.style;   // the first reading decides: goes on, or is logged as it was
     }
 
+    /** Provisional only. Never count it in history until close() logs it. */
+    public Drive pending() { return keep && !drop && open != null && open.km() >= MIN_KM ? open : null; }
+
     public List<Drive> history() { return log; }
 
     /** the log as it is in the store: at the start, and after a backup added to it */

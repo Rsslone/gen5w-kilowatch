@@ -468,9 +468,12 @@ public final class Preview {
         tap(v, 694, 188); say("tapped: one step", v.edit.acLimit == Math.max(50, ac - 11));
         tap(v, 1200, 300); String was = v.edit.name; int lim = v.edit.acLimit; tap(v, 694, 188); say("a sheet keeps taps off the page under it", v.edit.acLimit == lim);
         v.editing = false; v.placeSheet = 0; v.edit = editWas; v.page = 3; v.section = 2;
-        boolean remWas = v.getContext().getSharedPreferences("settings", 0).getBoolean("plugReminder", false);
-        tapOn(v, "Plug-in reminder"); say("a switch's whole row works", v.getContext().getSharedPreferences("settings", 0).getBoolean("plugReminder", false) != remWas);
-        tapOn(v, "Plug-in reminder"); v.section = 0; v.page = 2;
+        tapOn(v, "Plug-in reminder");
+        say("reminder options open", v.menuSub == 3);
+        tapOn(v, "Play audible warning tone");
+        say("tone switches independently", ctx.getSharedPreferences("settings", 0).getBoolean("reminderTone", false));
+        ctx.getSharedPreferences("settings", 0).edit().remove("reminderTone").apply();
+        v.menuSub = 0; v.section = 0; v.page = 2;
         tap(v, 1200, 150); shot(v, out, "7-session");
         v.session = null; tap(v, 1200, 208); shot(v, out, "7b-session-time-of-use");
         v.session = null;
@@ -532,18 +535,8 @@ public final class Preview {
         for (int i = 0; i < sec.length; i++) { v.section = i; shot(v, out, "8" + (char) ('a' + i) + "-settings-" + sec[i]); if (i == 0) themed(v, out, "settings"); }
         lists(v, out, "8z-list-"); v.page = 3;
         v.section = 2;
-        tapOn(v, "When a charge ends");
-        say("the charge-end pop-up can be switched off", !ctx.getSharedPreferences("settings", 0).getBoolean("chargeEndPopup", true));
-        ctx.getSharedPreferences("settings", 0).edit().remove("chargeEndPopup").apply();
-        tapOn(v, "Open at Home");
-        say("parking launch toggles independently of plug-in", ctx.getSharedPreferences("settings", 0).getBoolean("openAtHome", false)
-            && !ctx.getSharedPreferences("settings", 0).getBoolean("openOnPlug", false));
-        draw(v); // The missing-spot warning can wrap to a second line.
-        v.listY = v.listMax;
-        shot(v, out, "8c4-open-at-home");
-        v.go(3); v.section = 2;
-        tapOn(v, "Open at Home");
-        say("parking launch switches back off", !ctx.getSharedPreferences("settings", 0).getBoolean("openAtHome", false));
+        popupChecks(v, ctx);
+        v.go(3);
         com.nemesis.kilowatch.core.PackSize.health = 93; v.section = 3; Monitor.latest = Decoder.decode(ac(), now); shot(v, out, "8d1-battery-health");
         ctx.getSharedPreferences("settings", 0).edit().putFloat("packOwn", 65f).apply(); shot(v, out, "8d2-battery-own-size");
         { Monitor.FileStore ps = new Monitor.FileStore(ctx.getFilesDir()); ps.write("pack.csv", "80.0,51.0,22,18,98\n66.5,48.0,14,9,98\n"); Monitor.pack = new com.nemesis.kilowatch.core.PackMeasure(ps); shot(v, out, "8d3-battery-by-drives"); Monitor.pack = null; ps.delete("pack.csv"); }
@@ -1075,8 +1068,41 @@ public final class Preview {
     }
 
     /** every settings list, scrolled to its end */
+    static void popupChecks(DashView v, Context ctx) {
+        android.content.SharedPreferences settings = ctx.getSharedPreferences("settings", 0);
+        v.go(3); v.section = 2;
+        tapOn(v, "Open on charge end");
+        tapOn(v, "Show charge end notice");
+        say("charge-end notice switches independently", !settings.getBoolean("chargeEndPopup", true));
+        tapOn(v, "Charging Sessions");
+        say("charge end opens history", settings.getBoolean("openOnEnd", false) && settings.getBoolean("endSessions", false));
+        v.openOnEnd();
+        say("charge route", v.page == 2 && !v.showDrives);
+        v.go(3); v.section = 2;
+        tapOn(v, "When parking");
+        tapOn(v, "Drives");
+        say("parking opens Drives", Plans.parking(settings) == 2 && !settings.getBoolean("openOnPlug", false));
+        tapOn(v, "Places");
+        tapOn(v, "Everywhere");
+        int mask = Plans.selected(ctx, true);
+        tapOn(v, "Select all");
+        say("Everywhere disables saved places", settings.getBoolean("parkEverywhere", false) && Plans.selected(ctx, true) == mask);
+        tapOn(v, "Everywhere");
+        tapOn(v, "Select all");
+        say("select all saved places", Plans.selected(ctx, true) == (1 << Plans.own(ctx)) - 1);
+        tapOn(v, "Select none");
+        say("clear saved places", Plans.selected(ctx, true) == 0);
+        tapOn(v, "Done");
+        tapOn(v, "Full Plan");
+        say("Home plan selected independently", Plans.homePlan(settings) == 2);
+        v.openOnArrival();
+        say("parking route", v.page == 2 && v.showDrives);
+        settings.edit().remove("parkEverywhere").remove("parkPlaces").remove("parkPage").remove("homePlan")
+            .remove("chargeEndPopup").remove("openOnEnd").remove("endSessions").apply();
+    }
+
     static void lists(DashView v, File dir, String name) {
-        int[][] all = { { 0, 0, 0 }, { 0, 0, 1 }, { 1, 0, 0 }, { 2, 0, 0 }, { 2, 0, 1 }, { 3, 0, 0 }, { 4, 0, 0 }, { 4, 1, 0 }, { 4, 2, 0 }, { 4, 3, 0 }, { 5, 0, 0 }, { 6, 0, 0 } };
+        int[][] all = { { 0, 0, 0 }, { 0, 0, 1 }, { 1, 0, 0 }, { 2, 0, 0 }, { 2, 0, 1 }, { 2, 0, 3 }, { 2, 0, 4 }, { 2, 0, 5 }, { 3, 0, 0 }, { 4, 0, 0 }, { 4, 1, 0 }, { 4, 2, 0 }, { 4, 3, 0 }, { 5, 0, 0 }, { 6, 0, 0 } };
         for (int[] a : all) {
             v.page = 3; v.section = a[0]; v.remotePage = a[1]; v.menuSub = a[2];
             draw(v);

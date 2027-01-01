@@ -216,20 +216,38 @@ public final class Monitor extends Service {
         logRaw(s);
     }
 
-    /**
-     * "Open at Home" (the first place only) and "Open on plug-in" (both off by default), with the head unit's screen on; once when
-     * both come on the same reading. A plug already in at a start doesn't count, and one not read is no plug-out.
-     */
-    private void autoOpen(SharedPreferences p, Snapshot last, Snapshot s, boolean parked) {
-        if (fast) return;
-        boolean pluggedIn = last != null && last.raw.get("STD_CHA") != null && !last.plugged && s.plugged
-            && s.time >= last.time && s.time - last.time <= 60000;
-        boolean arrival = parked && fence.at == 0 && p.getBoolean("openAtHome", false);
-        if (!arrival && !(pluggedIn && p.getBoolean("openOnPlug", false))) return;
+    private long lastOutOfPark;
+    private int reminderAt = -1;
+
+    private void autoOpen(SharedPreferences p, Snapshot last, Snapshot s, boolean arrived, int arrival, int count) {
+        Integer gear = s.raw.get("MICOM_GEAR_P");
+        boolean park = Integer.valueOf(1).equals(gear);
+        if (Integer.valueOf(0).equals(gear)) lastOutOfPark = s.time;
+        boolean shifted = park && lastOutOfPark > 0 && s.time >= lastOutOfPark && s.time - lastOutOfPark <= 60000;
+        if (park) lastOutOfPark = 0;
+        int at = fence.at;
+        boolean saved = at >= 0 && at < count;
+        if (arrival >= 0 && saved) reminderAt = at;
+        if (!saved || reminderAt != at || s.plugged) reminderAt = -1;
+        boolean remind = park && reminderAt >= 0 && !s.asleep && !Float.isNaN(s.soc) && s.raw.get("STD_CHA") != null;
+        if (remind) reminderAt = -1;
+        boolean everywhere = p.getBoolean("parkEverywhere", false);
+        boolean open = Plans.parking(p) != 0 && (everywhere ? shifted :
+            arrived && saved && (Plans.selected(this, true) & (1 << at)) != 0);
+        boolean plug = last != null && last.raw.get("STD_CHA") != null && !last.plugged && s.plugged
+            && s.time >= last.time && s.time - last.time <= 60000 && p.getBoolean("openOnPlug", false);
+        int plan = arrived && at == 0 ? Plans.homePlan(p) : 0;
+        boolean warn = remind && (Plans.selected(this, false) & (1 << at)) != 0
+            && com.nemesis.kilowatch.core.PlugReminder.due(!saved, s.soc, s.plugged,
+                p.getInt("plugBelow", com.nemesis.kilowatch.core.PlugReminder.DEFAULT_BELOW));
+        if (!open && !plug && !warn && plan == 0) return;
         try {
             if (!screenOn(this)) return;
-            if (arrival) StarKey.openOnArrival(this);
-            else StarKey.open(this, true);
+            if (warn || plan != 0) Popups.show(this, warn ? Popups.REMINDER : plan);
+            if (!fast && (open || plug) && !Popups.camera()) {
+                if (open) StarKey.openOnArrival(this);
+                else StarKey.open(this, true);
+            }
         } catch (Throwable t) { CarWriter.log(this, "automatic open: " + HevSource.root(t)); }
     }
 
@@ -325,9 +343,8 @@ public final class Monitor extends Service {
         if (fence.at != p.getInt("fenceAt", -1) || Float.compare(fence.atKm, p.getFloat("fenceKm", Float.NaN)) != 0)
             p.edit().putInt("fenceAt", fence.at).putFloat("fenceKm", fence.atKm).apply();
         place = fence.at >= 0 ? places[fence.at].name : "";
-        autoOpen(p, previous, s, fence.parkedOnArrival(k, places, s.time, s.raw.get("MICOM_GEAR_P"), age, accuracy));
+        autoOpen(p, previous, s, fence.parkedOnArrival(k, places, s.time, s.raw.get("MICOM_GEAR_P"), age, accuracy), k, places.length - 1);
         if (k < 0) return;
-        plugReminder(p, s, places[k].name, k == places.length - 1);
         final ChargePlan want = FullChargeControl.keep(this, places[k]);
         final String here = k == places.length - 1 ? "Away from your places" : "At " + want.name;
         if (!CarWriter.allowed(this)) {
@@ -354,17 +371,6 @@ public final class Monitor extends Service {
                 notice(took(r) ? here + " · settings sent" : here + ": " + (r.isEmpty() ? "nothing came back" : join(r)));
             }
         }, "kilowatch-geofence").start();
-    }
-
-    /** Settings > Keys and pop-ups: on arriving at a saved place below the chosen level, unplugged (core/PlugReminder) */
-    private void plugReminder(SharedPreferences p, Snapshot s, String name, boolean anywhereElse) {
-        if (!p.getBoolean("plugReminder", false)) return;
-        String msg = com.nemesis.kilowatch.core.PlugReminder.message(name, anywhereElse, s.soc, s.plugged,
-            p.getInt("plugBelow", com.nemesis.kilowatch.core.PlugReminder.DEFAULT_BELOW));
-        if (msg == null) return;
-        CarWriter.log(this, "plug-in reminder: " + msg);
-        // a toast lasts about 3.5 s; three in a row keep it up about 10 s, long enough to see while parking
-        StarKey.say(this, com.nemesis.kilowatch.core.Say.NOTICE, "Kilowatch: " + msg, 3);
     }
 
     /** how often the parked car is woken (core/Wakes); null: not yet, or the owner doesn't want to hear about it */
@@ -450,6 +456,7 @@ public final class Monitor extends Service {
 
     @Override
     public void onDestroy() {
+        Popups.close();
         h.removeCallbacks(tick);
         if (speedThread != null) speedThread.quit();
         try { unregisterReceiver(screen); } catch (Throwable ignored) { }
@@ -618,7 +625,7 @@ public final class Monitor extends Service {
         SharedPreferences settings = getSharedPreferences("settings", Context.MODE_PRIVATE);
         if (!waiting && !fast && settings.getBoolean("openOnEnd", false)) {
             try {
-                if (((android.os.PowerManager) getSystemService(POWER_SERVICE)).isScreenOn()) StarKey.openOnEnd(this);
+                if (screenOn(this)) StarKey.openOnEnd(this);
             } catch (Throwable t) { CarWriter.log(this, "open on charge end: " + HevSource.root(t)); }
         }
         if (!settings.getBoolean("chargeEndPopup", true)) return;
